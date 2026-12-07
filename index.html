@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>進捗ボード（パイロット）</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 720px; padding: 0 1rem; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #ccc; padding: 0.4rem 0.6rem; text-align: left; }
+    form label { display: block; margin: 0.6rem 0 0.2rem; }
+    form input, form select, form textarea { width: 100%; padding: 0.4rem; }
+    .hidden { display: none; }
+    button { padding: 0.4rem 1rem; margin-top: 0.8rem; }
+  </style>
+</head>
+<body>
+  <h1>進捗ボード（パイロット）</h1>
+
+  <!-- Login (magic link) -->
+  <section id="login-section">
+    <p>メールアドレスにログインリンクを送ります。</p>
+    <form id="login-form">
+      <label for="login-email">メールアドレス</label>
+      <input id="login-email" type="email" required autocomplete="email">
+      <button type="submit">ログインリンクを送る</button>
+    </form>
+    <p id="login-message"></p>
+  </section>
+
+  <!-- Signed-in header -->
+  <section id="session-section" class="hidden">
+    <p><span id="current-user"></span> <button id="logout-button" type="button">ログアウト</button></p>
+  </section>
+
+  <!-- First sign-in: pick a role once. The choice creates the matching
+       row in seekers / agents and is stored in localStorage. -->
+  <section id="role-section" class="hidden">
+    <h2>利用区分の選択</h2>
+    <p>初回のみ、どちらとして使うか選んでください。</p>
+    <button id="role-seeker" type="button">求職者として使う</button>
+    <button id="role-agent" type="button">エージェントとして使う</button>
+    <p id="role-message"></p>
+  </section>
+
+  <!-- Board -->
+  <section id="board-section" class="hidden">
+    <h2>選考進捗</h2>
+    <table>
+      <thead>
+        <tr><th>企業</th><th>役割</th><th>ステージ</th><th>次回日程</th><th>メモ</th><th></th></tr>
+      </thead>
+      <tbody id="records-body"></tbody>
+    </table>
+
+    <h2 id="form-title">新規追加</h2>
+    <form id="record-form">
+      <input type="hidden" id="record-id">
+      <label for="record-company">企業名</label>
+      <input id="record-company" required>
+      <label for="record-role">役割・ポジション</label>
+      <input id="record-role">
+      <label for="record-stage">ステージ</label>
+      <select id="record-stage">
+        <option>応募済み</option>
+        <option>書類選考</option>
+        <option>一次面接</option>
+        <option>二次面接</option>
+        <option>最終面接</option>
+        <option>内定</option>
+        <option>見送り</option>
+        <option>辞退</option>
+      </select>
+      <label for="record-next-date">次回日程</label>
+      <input id="record-next-date" type="date">
+      <label for="record-memo">メモ</label>
+      <textarea id="record-memo" rows="3"></textarea>
+      <button type="submit">保存</button>
+      <button type="button" id="form-cancel" class="hidden">キャンセル</button>
+    </form>
+    <p id="board-message"></p>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
