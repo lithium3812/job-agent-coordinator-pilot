@@ -12,6 +12,14 @@
     form input, form select, form textarea { width: 100%; padding: 0.4rem; }
     .hidden { display: none; }
     button { padding: 0.4rem 1rem; margin-top: 0.8rem; }
+    #tab-nav { display: flex; gap: 0.4rem; border-bottom: 1px solid #ccc; margin: 1rem 0; }
+    #tab-nav.hidden { display: none; }
+    #tab-nav button { margin: 0; border: 1px solid #ccc; border-bottom: none; background: #f4f4f4; }
+    #tab-nav button[aria-selected="true"] { background: #fff; font-weight: bold; }
+    .avail-day { margin: 0.8rem 0; }
+    .avail-day h3 { font-size: 1rem; margin: 0 0 0.3rem; }
+    .avail-slot { display: inline-block; margin: 0 0.3rem 0.3rem 0; padding: 0.15rem 0.6rem; border-radius: 999px; background: #e6f4ea; color: #137333; }
+    .avail-none { color: #888; }
   </style>
 </head>
 <body>
@@ -43,8 +51,25 @@
     <p id="role-message"></p>
   </section>
 
+  <!-- Tabs (shown once signed in with a role). Switching only toggles
+       sections; no navigation or reload. -->
+  <nav id="tab-nav" class="hidden" role="tablist">
+    <button type="button" role="tab" id="tab-availability" data-tab="availability" aria-controls="availability-section">空き時間</button>
+    <button type="button" role="tab" id="tab-board" data-tab="board" aria-controls="board-section">進捗ボード</button>
+  </nav>
+
+  <!-- Availability: rendered from availability.json published next to the
+       public demo by its generator. -->
+  <section id="availability-section" class="hidden" role="tabpanel">
+    <h2>空き時間</h2>
+    <p>平日 10:00–20:00 の範囲で、予定の前後30分を除いた空き時間です。</p>
+    <p id="availability-updated"></p>
+    <div id="availability-days"></div>
+    <p id="availability-message"></p>
+  </section>
+
   <!-- Board -->
-  <section id="board-section" class="hidden">
+  <section id="board-section" class="hidden" role="tabpanel">
     <h2>選考進捗</h2>
     <table>
       <thead>
@@ -83,6 +108,6 @@
 
   <script src="supabase.js?v=1"></script>
   <script src="config.js?v=2"></script>
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

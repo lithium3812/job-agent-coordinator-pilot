@@ -21,14 +21,23 @@ const ROLE_STORAGE_KEY = "job-agent-coordinator-role";
 let currentUser = null;
 let currentRole = null;     // "seeker" | "agent"
 let currentSeekerId = null; // seeker whose records the board shows / writes
+let activeTab = null;       // "availability" | "board"; null until first entry after login
+
+// Published by the availability demo generator next to the public demo page.
+const AVAILABILITY_URL = "https://lithium3812.github.io/ss-demo-8f3k2/availability.json";
+const WEEKDAYS_JA = ["日", "月", "火", "水", "木", "金", "土"];
+let availabilityRequest = 0; // ignore responses from superseded fetches
 
 async function refreshSession() {
   const { data: { session } } = await supabaseClient.auth.getSession();
+  if ((session?.user?.id ?? null) !== (currentUser?.id ?? null)) activeTab = null;
   currentUser = session?.user ?? null;
 
   $("login-section").classList.toggle("hidden", Boolean(currentUser));
   $("session-section").classList.toggle("hidden", !currentUser);
   $("role-section").classList.add("hidden");
+  $("tab-nav").classList.add("hidden");
+  $("availability-section").classList.add("hidden");
   $("board-section").classList.add("hidden");
   if (!currentUser) return;
 
@@ -69,8 +78,87 @@ async function chooseRole(role) {
   await enterBoard();
 }
 
+// Default tab right after login is availability; later session refreshes
+// (onAuthStateChange) keep whichever tab the user is on.
+function showTab(tab) {
+  activeTab = tab;
+  for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
+    btn.setAttribute("aria-selected", String(btn.dataset.tab === tab));
+  }
+  $("availability-section").classList.toggle("hidden", tab !== "availability");
+  $("board-section").classList.toggle("hidden", tab !== "board");
+  if (tab === "availability") loadAvailability();
+}
+
+async function loadAvailability() {
+  const request = ++availabilityRequest;
+  $("availability-message").textContent = "";
+  let data;
+  try {
+    // no-store skips the browser cache; the query string also gets past the
+    // GitHub Pages CDN cache (max-age=600).
+    const res = await fetch(AVAILABILITY_URL + "?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    data = await res.json();
+    if (!data || !Array.isArray(data.days)) throw new Error("unexpected format");
+  } catch (err) {
+    if (request !== availabilityRequest) return;
+    console.error("availability fetch failed", err);
+    $("availability-updated").textContent = "";
+    $("availability-days").innerHTML = "";
+    $("availability-message").textContent = "空き時間を読み込めませんでした。時間をおいて再度お試しください。";
+    return;
+  }
+  if (request !== availabilityRequest) return;
+  renderAvailability(data);
+}
+
+function renderAvailability(data) {
+  $("availability-updated").textContent = "最終更新：" + formatGeneratedAt(data.generated_at);
+  const container = $("availability-days");
+  container.innerHTML = "";
+  for (const day of data.days) {
+    const section = document.createElement("section");
+    section.className = "avail-day";
+    section.dataset.date = day.date;
+    const h = document.createElement("h3");
+    const [y, m, d] = String(day.date).split("-").map(Number);
+    const weekday = WEEKDAYS_JA[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+    h.textContent = `${m}/${d}（${weekday}）`;
+    section.appendChild(h);
+    const slots = Array.isArray(day.slots) ? day.slots : [];
+    if (slots.length === 0) {
+      const none = document.createElement("span");
+      none.className = "avail-none";
+      none.textContent = "空きがありません";
+      section.appendChild(none);
+    }
+    for (const slot of slots) {
+      const chip = document.createElement("span");
+      chip.className = "avail-slot";
+      chip.textContent = `${slot.start}–${slot.end}`;
+      section.appendChild(chip);
+    }
+    container.appendChild(section);
+  }
+}
+
+// "2026-12-08T02:29:00+09:00" -> "2026/12/08 02:29" in JST.
+function formatGeneratedAt(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value ?? "");
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("ja-JP", {
+      timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(date).map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
 async function enterBoard() {
-  $("board-section").classList.remove("hidden");
+  $("tab-nav").classList.remove("hidden");
+  showTab(activeTab ?? "availability");
   currentSeekerId = await resolveSeekerId();
   if (!currentSeekerId) {
     $("board-message").textContent =
@@ -164,6 +252,10 @@ $("logout-button").addEventListener("click", async () => {
   localStorage.removeItem(ROLE_STORAGE_KEY);
   await refreshSession();
 });
+
+for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
+  btn.addEventListener("click", () => showTab(btn.dataset.tab));
+}
 
 $("role-seeker").addEventListener("click", () => chooseRole("seeker"));
 $("role-agent").addEventListener("click", () => chooseRole("agent"));
