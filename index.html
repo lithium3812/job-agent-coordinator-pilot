@@ -20,6 +20,14 @@
     .avail-day h3 { font-size: 1rem; margin: 0 0 0.3rem; }
     .avail-slot { display: inline-block; margin: 0 0.3rem 0.3rem 0; padding: 0.15rem 0.6rem; border-radius: 999px; background: #e6f4ea; color: #137333; }
     .avail-none { color: #888; }
+    .avail-row { margin: 0 0 0.3rem; }
+    .avail-row-label { color: #555; font-size: 0.9rem; margin-right: 0.3rem; }
+    button.avail-slot { border: 1px solid #137333; margin-top: 0; font: inherit; cursor: pointer; }
+    .hold-chip { display: inline-block; margin: 0 0.3rem 0.3rem 0; padding: 0.15rem 0.6rem; border-radius: 6px; background: #fef3e0; color: #8a4b00; border: 1px dashed #c26a00; }
+    .hold-chip .hold-memo { color: #666; }
+    .hold-chip button { margin: 0 0 0 0.4rem; padding: 0 0.5rem; font-size: 0.85rem; }
+    #hold-form-section { border: 1px solid #ccc; padding: 0.6rem 1rem; margin: 1rem 0; }
+    #hold-form-error { color: #b00020; }
   </style>
 </head>
 <body>
@@ -66,6 +74,28 @@
     <p id="availability-updated"></p>
     <div id="availability-days"></div>
     <p id="availability-message"></p>
+
+    <!-- Tentative hold (仮押さえ) form: agents only, opened from a free slot.
+         The date is fixed to the slot's day. -->
+    <section id="hold-form-section" class="hidden">
+      <h3>仮押さえ（<span id="hold-form-slot"></span>）</h3>
+      <form id="hold-form" novalidate>
+        <label for="hold-date">日付</label>
+        <input id="hold-date" readonly>
+        <label for="hold-start">開始</label>
+        <input id="hold-start" type="time" step="300" required>
+        <label for="hold-end">終了</label>
+        <input id="hold-end" type="time" step="300" required>
+        <label for="hold-company">企業名（必須）</label>
+        <input id="hold-company" required maxlength="100">
+        <label for="hold-memo">メモ（任意）</label>
+        <input id="hold-memo" maxlength="200">
+        <p>仮押さえは作成から48時間で自動的に失効します。</p>
+        <button type="submit">仮押さえする</button>
+        <button type="button" id="hold-cancel">閉じる</button>
+      </form>
+      <p id="hold-form-error"></p>
+    </section>
   </section>
 
   <!-- Board -->
@@ -108,6 +138,6 @@
 
   <script src="supabase.js?v=1"></script>
   <script src="config.js?v=2"></script>
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
