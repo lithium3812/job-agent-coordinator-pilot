@@ -271,8 +271,20 @@ function holdChip(hold) {
   const chip = document.createElement("span");
   chip.className = "hold-chip";
   chip.dataset.holdId = hold.id;
-  chip.textContent =
-    `仮押さえ中 ${hold.start}–${hold.end} ${hold.company}（期限 ${formatJstShort(hold.expires_at)}）`;
+  // Split into spans for layout only; the chip's textContent stays
+  // "仮押さえ中 HH:MM–HH:MM 企業（期限 M/D HH:MM）[ メモ：…][解除|取消]".
+  const part = (className, text) => {
+    const span = document.createElement("span");
+    span.className = className;
+    span.textContent = text;
+    return span;
+  };
+  chip.append(
+    part("hold-badge", "仮押さえ中"), " ",
+    part("hold-time", `${hold.start}–${hold.end}`), " ",
+    part("hold-company", hold.company),
+    part("hold-expiry", `（期限 ${formatJstShort(hold.expires_at)}）`),
+  );
   if (hold.memo) {
     const memo = document.createElement("span");
     memo.className = "hold-memo";
@@ -285,6 +297,7 @@ function holdChip(hold) {
   if (verb) {
     const btn = document.createElement("button");
     btn.type = "button";
+    btn.className = "btn btn-small";
     btn.textContent = verb;
     btn.addEventListener("click", () => deleteHold(hold, verb));
     chip.appendChild(btn);
@@ -417,16 +430,38 @@ async function loadRecords() {
   }
   const body = $("records-body");
   body.innerHTML = "";
+  if (data.length === 0) {
+    const tr = document.createElement("tr");
+    tr.className = "empty-row";
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.textContent = "まだ記録がありません";
+    tr.appendChild(td);
+    body.appendChild(tr);
+  }
+  // Each row is drawn as a card by styles.css; the classes only place cells.
+  const cellClass = { company: "rec-company", role: "rec-role", stage: "rec-stage", next_date: "rec-next", memo: "rec-memo" };
   for (const r of data) {
     const tr = document.createElement("tr");
     for (const key of ["company", "role", "stage", "next_date", "memo"]) {
       const td = document.createElement("td");
-      td.textContent = r[key] ?? "";
+      td.className = cellClass[key];
+      if (key === "stage" && r.stage) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.dataset.stage = r.stage;
+        badge.textContent = r.stage;
+        td.appendChild(badge);
+      } else {
+        td.textContent = r[key] ?? "";
+      }
       tr.appendChild(td);
     }
     const td = document.createElement("td");
+    td.className = "rec-actions";
     const btn = document.createElement("button");
     btn.type = "button";
+    btn.className = "btn btn-small btn-secondary";
     btn.textContent = "編集";
     btn.addEventListener("click", () => fillForm(r));
     td.appendChild(btn);

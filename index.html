@@ -2,142 +2,168 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>進捗ボード（パイロット）</title>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 720px; padding: 0 1rem; }
-    table { border-collapse: collapse; width: 100%; }
-    th, td { border: 1px solid #ccc; padding: 0.4rem 0.6rem; text-align: left; }
-    form label { display: block; margin: 0.6rem 0 0.2rem; }
-    form input, form select, form textarea { width: 100%; padding: 0.4rem; }
-    .hidden { display: none; }
-    button { padding: 0.4rem 1rem; margin-top: 0.8rem; }
-    #tab-nav { display: flex; gap: 0.4rem; border-bottom: 1px solid #ccc; margin: 1rem 0; }
-    #tab-nav.hidden { display: none; }
-    #tab-nav button { margin: 0; border: 1px solid #ccc; border-bottom: none; background: #f4f4f4; }
-    #tab-nav button[aria-selected="true"] { background: #fff; font-weight: bold; }
-    .avail-day { margin: 0.8rem 0; }
-    .avail-day h3 { font-size: 1rem; margin: 0 0 0.3rem; }
-    .avail-slot { display: inline-block; margin: 0 0.3rem 0.3rem 0; padding: 0.15rem 0.6rem; border-radius: 999px; background: #e6f4ea; color: #137333; }
-    .avail-none { color: #888; }
-    .avail-row { margin: 0 0 0.3rem; }
-    .avail-row-label { color: #555; font-size: 0.9rem; margin-right: 0.3rem; }
-    button.avail-slot { border: 1px solid #137333; margin-top: 0; font: inherit; cursor: pointer; }
-    .hold-chip { display: inline-block; margin: 0 0.3rem 0.3rem 0; padding: 0.15rem 0.6rem; border-radius: 6px; background: #fef3e0; color: #8a4b00; border: 1px dashed #c26a00; }
-    .hold-chip .hold-memo { color: #666; }
-    .hold-chip button { margin: 0 0 0 0.4rem; padding: 0 0.5rem; font-size: 0.85rem; }
-    #hold-form-section { border: 1px solid #ccc; padding: 0.6rem 1rem; margin: 1rem 0; }
-    #hold-form-error { color: #b00020; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>空き時間共有（パイロット）</title>
+  <link rel="stylesheet" href="styles.css?v=1">
 </head>
 <body>
-  <h1>進捗ボード（パイロット）</h1>
+  <!-- App bar (signed-in screens only; hidden by CSS while the login card
+       is shown). -->
+  <header class="appbar">
+    <div class="appbar-inner">
+      <div class="appbar-title">空き時間共有（パイロット）</div>
+      <!-- Signed-in header -->
+      <section id="session-section" class="hidden session">
+        <span id="current-user" class="session-user"></span>
+        <button id="logout-button" type="button" class="btn-link">ログアウト</button>
+      </section>
+    </div>
+  </header>
 
-  <!-- Login (magic link) -->
-  <section id="login-section">
-    <p>メールアドレスにログインリンクを送ります。</p>
-    <form id="login-form">
-      <label for="login-email">メールアドレス</label>
-      <input id="login-email" type="email" required autocomplete="email">
-      <button type="submit">ログインリンクを送る</button>
-    </form>
-    <p id="login-message"></p>
-  </section>
-
-  <!-- Signed-in header -->
-  <section id="session-section" class="hidden">
-    <p><span id="current-user"></span> <button id="logout-button" type="button">ログアウト</button></p>
-  </section>
-
-  <!-- First sign-in: pick a role once. The choice creates the matching
-       row in seekers / agents and is stored in localStorage. -->
-  <section id="role-section" class="hidden">
-    <h2>利用区分の選択</h2>
-    <p>初回のみ、どちらとして使うか選んでください。</p>
-    <button id="role-seeker" type="button">求職者として使う</button>
-    <button id="role-agent" type="button">エージェントとして使う</button>
-    <p id="role-message"></p>
-  </section>
-
-  <!-- Tabs (shown once signed in with a role). Switching only toggles
-       sections; no navigation or reload. -->
-  <nav id="tab-nav" class="hidden" role="tablist">
-    <button type="button" role="tab" id="tab-availability" data-tab="availability" aria-controls="availability-section">空き時間</button>
-    <button type="button" role="tab" id="tab-board" data-tab="board" aria-controls="board-section">進捗ボード</button>
-  </nav>
-
-  <!-- Availability: rendered from availability.json published next to the
-       public demo by its generator. -->
-  <section id="availability-section" class="hidden" role="tabpanel">
-    <h2>空き時間</h2>
-    <p>平日 10:00–20:00 の範囲で、予定の前後30分を除いた空き時間です。</p>
-    <p id="availability-updated"></p>
-    <div id="availability-days"></div>
-    <p id="availability-message"></p>
-
-    <!-- Tentative hold (仮押さえ) form: agents only, opened from a free slot.
-         The date is fixed to the slot's day. -->
-    <section id="hold-form-section" class="hidden">
-      <h3>仮押さえ（<span id="hold-form-slot"></span>）</h3>
-      <form id="hold-form" novalidate>
-        <label for="hold-date">日付</label>
-        <input id="hold-date" readonly>
-        <label for="hold-start">開始</label>
-        <input id="hold-start" type="time" step="300" required>
-        <label for="hold-end">終了</label>
-        <input id="hold-end" type="time" step="300" required>
-        <label for="hold-company">企業名（必須）</label>
-        <input id="hold-company" required maxlength="100">
-        <label for="hold-memo">メモ（任意）</label>
-        <input id="hold-memo" maxlength="200">
-        <p>仮押さえは作成から48時間で自動的に失効します。</p>
-        <button type="submit">仮押さえする</button>
-        <button type="button" id="hold-cancel">閉じる</button>
-      </form>
-      <p id="hold-form-error"></p>
+  <main class="container">
+    <!-- Login (magic link) -->
+    <section id="login-section" class="login">
+      <div class="card login-card">
+        <h1>空き時間共有（パイロット）</h1>
+        <p class="lead">求職者の空き時間と選考進捗を、承認されたエージェントと安全に共有します。</p>
+        <form id="login-form" class="stack">
+          <p class="help">メールアドレスにログインリンクを送ります。</p>
+          <div class="field">
+            <label for="login-email">メールアドレス</label>
+            <input id="login-email" type="email" required autocomplete="email" placeholder="name@example.com">
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">ログインリンクを送る</button>
+        </form>
+        <p id="login-message" class="notice" role="status"></p>
+      </div>
     </section>
-  </section>
 
-  <!-- Board -->
-  <section id="board-section" class="hidden" role="tabpanel">
-    <h2>選考進捗</h2>
-    <table>
-      <thead>
-        <tr><th>企業</th><th>役割</th><th>ステージ</th><th>次回日程</th><th>メモ</th><th></th></tr>
-      </thead>
-      <tbody id="records-body"></tbody>
-    </table>
+    <!-- First sign-in: pick a role once. The choice creates the matching
+         row in seekers / agents and is stored in localStorage. -->
+    <section id="role-section" class="hidden card role-card">
+      <h2>利用区分の選択</h2>
+      <p class="muted section-lead">初回のみ、どちらとして使うか選んでください。</p>
+      <div class="choice-grid">
+        <button id="role-seeker" type="button" class="choice">求職者として使う</button>
+        <button id="role-agent" type="button" class="choice">エージェントとして使う</button>
+      </div>
+      <p id="role-message" class="notice notice-error" role="alert"></p>
+    </section>
 
-    <h2 id="form-title">新規追加</h2>
-    <form id="record-form">
-      <input type="hidden" id="record-id">
-      <label for="record-company">企業名</label>
-      <input id="record-company" required>
-      <label for="record-role">役割・ポジション</label>
-      <input id="record-role">
-      <label for="record-stage">ステージ</label>
-      <select id="record-stage">
-        <option>応募済み</option>
-        <option>書類選考</option>
-        <option>一次面接</option>
-        <option>二次面接</option>
-        <option>最終面接</option>
-        <option>内定</option>
-        <option>見送り</option>
-        <option>辞退</option>
-      </select>
-      <label for="record-next-date">次回日程</label>
-      <input id="record-next-date" type="date">
-      <label for="record-memo">メモ</label>
-      <textarea id="record-memo" rows="3"></textarea>
-      <button type="submit">保存</button>
-      <button type="button" id="form-cancel" class="hidden">キャンセル</button>
-    </form>
-    <p id="board-message"></p>
-  </section>
+    <!-- Tabs (shown once signed in with a role). Switching only toggles
+         sections; no navigation or reload. -->
+    <nav id="tab-nav" class="hidden segmented" role="tablist">
+      <button type="button" role="tab" id="tab-availability" data-tab="availability" aria-controls="availability-section">空き時間</button>
+      <button type="button" role="tab" id="tab-board" data-tab="board" aria-controls="board-section">進捗ボード</button>
+    </nav>
+
+    <!-- Availability: rendered from availability.json published next to the
+         public demo by its generator. -->
+    <section id="availability-section" class="hidden" role="tabpanel">
+      <div class="section-head">
+        <h2>空き時間</h2>
+        <p id="availability-updated" class="pill"></p>
+      </div>
+      <p class="muted small section-lead">平日 10:00–20:00 の範囲で、予定の前後30分を除いた空き時間です。</p>
+      <p id="availability-message" class="notice" role="status"></p>
+      <div id="availability-days" class="day-list"></div>
+
+      <!-- Tentative hold (仮押さえ) form: agents only, opened from a free slot.
+           The date is fixed to the slot's day. Bottom sheet on phones,
+           dialog on wider screens. -->
+      <section id="hold-form-section" class="hidden sheet">
+        <h3>仮押さえ（<span id="hold-form-slot"></span>）</h3>
+        <form id="hold-form" class="stack" novalidate>
+          <div class="field">
+            <label for="hold-date">日付</label>
+            <input id="hold-date" readonly>
+          </div>
+          <div class="field-pair">
+            <div class="field">
+              <label for="hold-start">開始</label>
+              <input id="hold-start" type="time" step="300" required>
+            </div>
+            <div class="field">
+              <label for="hold-end">終了</label>
+              <input id="hold-end" type="time" step="300" required>
+            </div>
+          </div>
+          <div class="field">
+            <label for="hold-company">企業名（必須）</label>
+            <input id="hold-company" required maxlength="100">
+          </div>
+          <div class="field">
+            <label for="hold-memo">メモ（任意）</label>
+            <input id="hold-memo" maxlength="200">
+          </div>
+          <p class="help">仮押さえは作成から48時間で自動的に失効します。</p>
+          <p id="hold-form-error" class="notice notice-error" role="alert"></p>
+          <div class="actions">
+            <button type="submit" class="btn btn-primary">仮押さえする</button>
+            <button type="button" id="hold-cancel" class="btn btn-secondary">閉じる</button>
+          </div>
+        </form>
+      </section>
+    </section>
+
+    <!-- Board: the table is kept for its semantics; CSS draws each row as
+         a card. -->
+    <section id="board-section" class="hidden" role="tabpanel">
+      <h2>選考進捗</h2>
+      <table class="records">
+        <thead>
+          <tr><th>企業</th><th>役割</th><th>ステージ</th><th>次回日程</th><th>メモ</th><th></th></tr>
+        </thead>
+        <tbody id="records-body"></tbody>
+      </table>
+
+      <div class="card form-card">
+        <h2 id="form-title">新規追加</h2>
+        <form id="record-form">
+          <input type="hidden" id="record-id">
+          <div class="field-grid">
+            <div class="field">
+              <label for="record-company">企業名</label>
+              <input id="record-company" required>
+            </div>
+            <div class="field">
+              <label for="record-role">役割・ポジション</label>
+              <input id="record-role">
+            </div>
+            <div class="field">
+              <label for="record-stage">ステージ</label>
+              <select id="record-stage">
+                <option>応募済み</option>
+                <option>書類選考</option>
+                <option>一次面接</option>
+                <option>二次面接</option>
+                <option>最終面接</option>
+                <option>内定</option>
+                <option>見送り</option>
+                <option>辞退</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="record-next-date">次回日程</label>
+              <input id="record-next-date" type="date">
+            </div>
+            <div class="field field-wide">
+              <label for="record-memo">メモ</label>
+              <textarea id="record-memo" rows="3"></textarea>
+            </div>
+          </div>
+          <div class="actions form-actions">
+            <button type="submit" class="btn btn-primary">保存</button>
+            <button type="button" id="form-cancel" class="hidden btn btn-secondary">キャンセル</button>
+          </div>
+        </form>
+        <p id="board-message" class="notice" role="status"></p>
+      </div>
+    </section>
+  </main>
 
   <script src="supabase.js?v=1"></script>
   <script src="config.js?v=2"></script>
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

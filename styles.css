@@ -1,0 +1,821 @@
+/* 空き時間共有（パイロット） — styles.
+   Local file only: no webfonts, no remote images, no CSS imports.
+   Order: tokens, base, layout, components, screens. Mobile first;
+   wider screens only add room. */
+
+/* ---------------------------------------------------------------- tokens */
+:root {
+  --accent: #2b5fd9;
+  --accent-strong: #1f4bb3;
+  --accent-tint: #eaf0fd;
+
+  --bg: #f5f6f8;
+  --surface: #fff;
+  --border: #e3e6eb;
+  --border-strong: #cdd2da;
+  --text: #1c2430;
+  --muted: #5f6b7a;
+
+  --hold-bg: #fff6e5;
+  --hold-border: #e8a33d;
+  --hold-text: #7a4a00;
+  --error: #c62828;
+  --error-bg: #fdecec;
+  --success: #1e7d3a;
+  --success-bg: #e7f5ec;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-pill: 999px;
+  --shadow: 0 1px 3px rgba(16, 24, 40, 0.1);
+
+  --font: system-ui, -apple-system, "Segoe UI", "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, sans-serif;
+  --appbar-h: 56px;
+}
+
+/* ------------------------------------------------------------------ base */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Must win over every component rule that sets display. */
+.hidden {
+  display: none !important;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  line-height: 1.35;
+}
+
+h2 {
+  font-size: 1.2rem;
+}
+
+h3 {
+  font-size: 1rem;
+}
+
+p {
+  margin: 0;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- layout */
+.appbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+/* The app bar belongs to the signed-in screens; the login card carries its
+   own title. Browsers without :has() simply keep showing the bar. */
+body:has(#login-section:not(.hidden)) .appbar {
+  display: none;
+}
+
+.appbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  max-width: 720px;
+  min-height: var(--appbar-h);
+  margin: 0 auto;
+  padding: 0 var(--s4);
+}
+
+.appbar-title {
+  font-weight: 700;
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+.container {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--s4) var(--s4) var(--s6);
+}
+
+.stack > * + * {
+  margin-top: var(--s4);
+}
+
+/* ------------------------------------------------------------ components */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+  padding: var(--s4);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 0.85rem;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: 44px;
+  padding: 0 var(--s4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.btn-primary:hover {
+  background: var(--accent-strong);
+}
+
+.btn-secondary {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.btn-secondary:hover {
+  background: var(--bg);
+}
+
+.btn-block {
+  width: 100%;
+}
+
+/* Small buttons look compact but keep a 44px tap area. */
+.btn-small {
+  position: relative;
+  min-height: 32px;
+  padding: 0 var(--s3);
+  font-size: 0.85rem;
+}
+
+.btn-small::before {
+  content: "";
+  position: absolute;
+  inset: -6px -4px;
+}
+
+.btn-link {
+  min-height: 44px;
+  padding: 0 var(--s1);
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-link:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+/* Form fields */
+.field label {
+  display: block;
+  margin-bottom: var(--s1);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.field input,
+.field select,
+.field textarea {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px var(--s3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font-size: 16px; /* 16px stops iOS from zooming in on focus */
+}
+
+.field textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent-tint);
+  outline-offset: 0;
+}
+
+.field input[readonly] {
+  border-color: transparent;
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+  font-weight: 600;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--s4);
+}
+
+.field-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s3);
+}
+
+.help {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+/* Notices: hidden while the app has nothing to say. */
+.notice {
+  margin-top: var(--s4);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--radius-control);
+  background: var(--accent-tint);
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.notice-error {
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.notice:empty {
+  display: none;
+}
+
+/* Pills, chips and badges */
+.pill {
+  display: inline-block;
+  padding: 2px var(--s3);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.pill:empty {
+  display: none;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Segmented control (tabs). Selection follows aria-selected. */
+.segmented {
+  position: sticky;
+  top: var(--appbar-h);
+  z-index: 10;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s1);
+  margin: 0 calc(-1 * var(--s4)) var(--s4);
+  padding: var(--s2) var(--s4);
+  background: var(--bg);
+}
+
+.segmented button {
+  min-height: 40px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: #e6e9ee;
+  color: #4a5563;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.segmented button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow), 0 0 0 1px var(--border);
+}
+
+/* ---------------------------------------------------------------- screens */
+
+/* Login */
+.login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(100vh - 2 * var(--s4));
+  min-height: calc(100dvh - 2 * var(--s4));
+}
+
+.login-card {
+  width: 100%;
+  max-width: 420px;
+  padding: var(--s5);
+}
+
+.login-card h1 {
+  font-size: 1.35rem;
+}
+
+.login-card .lead {
+  margin-top: var(--s2);
+  color: var(--muted);
+}
+
+.login-card form {
+  margin-top: var(--s5);
+}
+
+/* Session (inside the app bar) */
+.session {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.session-user {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: normal;
+}
+
+/* Role choice */
+.role-card .choice-grid {
+  display: grid;
+  gap: var(--s3);
+  margin-top: var(--s4);
+}
+
+.choice {
+  min-height: 64px;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  font-weight: 700;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.choice:hover {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent-strong);
+}
+
+/* Availability */
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.section-lead {
+  margin-top: var(--s1);
+}
+
+.day-list {
+  display: grid;
+  gap: var(--s3);
+  margin-top: var(--s4);
+}
+
+.avail-day {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+  padding: var(--s3) var(--s4) var(--s4);
+}
+
+.avail-day h3 {
+  margin-bottom: var(--s2);
+}
+
+.avail-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.avail-row + .avail-row {
+  margin-top: var(--s2);
+}
+
+.avail-none {
+  color: var(--muted);
+  font-style: italic;
+  font-size: 0.9rem;
+}
+
+.avail-row-label {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.avail-slot {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 var(--s3);
+  border-radius: var(--radius-pill);
+  background: var(--accent-tint);
+  color: var(--accent-strong);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+button.avail-slot {
+  min-height: 44px;
+  border: 1px solid #c4d3f6;
+  cursor: pointer;
+}
+
+button.avail-slot::after {
+  content: "＋";
+  margin-left: var(--s1);
+  font-weight: 700;
+}
+
+button.avail-slot:hover {
+  border-color: var(--accent);
+  background: #dde7fb;
+}
+
+/* Holds: amber, full width, clearly not free time. */
+.hold-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s2);
+  flex-basis: 100%;
+  padding: var(--s2) var(--s3);
+  border: 1px solid #f3d29c;
+  border-left: 3px solid var(--hold-border);
+  border-radius: var(--radius-control);
+  background: var(--hold-bg);
+  color: var(--hold-text);
+}
+
+.hold-badge {
+  padding: 0 var(--s2);
+  border-radius: var(--radius-pill);
+  background: #fbd38d;
+  color: var(--hold-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.hold-time {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.hold-company {
+  font-weight: 600;
+}
+
+.hold-expiry {
+  font-size: 0.8rem;
+}
+
+.hold-chip .hold-memo {
+  flex-basis: 100%;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.hold-chip .btn-small {
+  margin-left: auto;
+  background: var(--surface);
+  border-color: var(--hold-border);
+  color: var(--hold-text);
+}
+
+.hold-chip .btn-small:hover {
+  background: #fdebc8;
+}
+
+/* Hold form: bottom sheet on phones, centred dialog on wider screens.
+   The backdrop is a large spread shadow, so no extra markup is needed. */
+.sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  max-height: 88vh;
+  max-height: 88dvh;
+  overflow-y: auto;
+  padding: var(--s5) var(--s4) calc(var(--s4) + env(safe-area-inset-bottom, 0px));
+  background: var(--surface);
+  border-radius: 16px 16px 0 0;
+  box-shadow: 0 0 0 100vmax rgba(16, 24, 40, 0.45);
+}
+
+.sheet h3 {
+  font-size: 1.05rem;
+  margin-bottom: var(--s4);
+}
+
+.sheet .actions .btn-primary {
+  flex: 1 1 100%;
+}
+
+.sheet .actions .btn-secondary {
+  flex: 1 1 100%;
+}
+
+/* Board: the table stays in the DOM; each row is drawn as a card. */
+.records {
+  display: block;
+  margin-top: var(--s4);
+}
+
+.records thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.records tbody {
+  display: grid;
+  gap: var(--s3);
+}
+
+.records tr {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    "company stage"
+    "role    role"
+    "next    next"
+    "memo    memo"
+    "actions actions";
+  column-gap: var(--s3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
+  padding: var(--s3) var(--s4);
+}
+
+.records td {
+  display: block;
+  padding: 0;
+}
+
+.records td:empty {
+  display: none;
+}
+
+.rec-company {
+  grid-area: company;
+  font-weight: 700;
+  font-size: 1.02rem;
+}
+
+.rec-stage {
+  grid-area: stage;
+  align-self: start;
+}
+
+.rec-role {
+  grid-area: role;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.rec-next {
+  grid-area: next;
+  margin-top: var(--s2);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.rec-next::before {
+  content: "次回日程";
+  margin-right: var(--s2);
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.records .rec-memo {
+  grid-area: memo;
+  margin-top: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+}
+
+.rec-actions {
+  grid-area: actions;
+  justify-self: end;
+  margin-top: var(--s2);
+}
+
+.records tr.empty-row {
+  display: block;
+  box-shadow: none;
+  border-style: dashed;
+  background: transparent;
+  text-align: center;
+  color: var(--muted);
+  padding: var(--s5) var(--s4);
+}
+
+/* Stage badges */
+.badge[data-stage="一次面接"],
+.badge[data-stage="二次面接"],
+.badge[data-stage="最終面接"] {
+  background: var(--accent-tint);
+  border-color: #c4d3f6;
+  color: var(--accent-strong);
+}
+
+.badge[data-stage="内定"] {
+  background: var(--success-bg);
+  border-color: #b5dfc3;
+  color: var(--success);
+}
+
+.badge[data-stage="見送り"],
+.badge[data-stage="辞退"] {
+  background: #eef0f3;
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.form-card {
+  margin-top: var(--s5);
+}
+
+.form-card h2 {
+  margin-bottom: var(--s4);
+}
+
+.form-actions {
+  margin-top: var(--s4);
+}
+
+/* ------------------------------------------------------- wider screens */
+@media (min-width: 640px) {
+  body {
+    font-size: 16px;
+  }
+
+  .container {
+    padding: var(--s5) var(--s5) var(--s6);
+  }
+
+  .appbar-inner {
+    padding: 0 var(--s5);
+  }
+
+  .appbar-title {
+    font-size: 1rem;
+  }
+
+  .segmented {
+    margin: 0 calc(-1 * var(--s5)) var(--s5);
+    padding: var(--s2) var(--s5);
+  }
+
+  .card {
+    padding: var(--s5);
+  }
+
+  .role-card .choice-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .field-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .field-grid .field-wide {
+    grid-column: 1 / -1;
+  }
+
+  .sheet {
+    left: 50%;
+    right: auto;
+    top: 50%;
+    bottom: auto;
+    width: min(480px, calc(100vw - 2 * var(--s5)));
+    transform: translate(-50%, -50%);
+    border-radius: var(--radius-card);
+    padding: var(--s5);
+  }
+
+  .sheet .actions {
+    justify-content: flex-end;
+  }
+
+  .sheet .actions .btn-primary,
+  .sheet .actions .btn-secondary {
+    flex: 0 0 auto;
+  }
+
+  .sheet .actions .btn-primary {
+    order: 2;
+  }
+
+  .avail-day {
+    padding: var(--s4) var(--s5) var(--s5);
+  }
+
+  .records tr {
+    padding: var(--s4) var(--s5);
+  }
+}
