@@ -10,7 +10,10 @@ if (!supabaseUrl || !supabaseAnonKey) {
     "設定ファイル（config.js）が読み込めていません。管理者に連絡してください。";
   throw new Error("Missing Supabase config in config.js");
 }
-const supabase = window.supabase.createClient(supabaseUrl, supabaseAnonKey);
+// Not named `supabase`: the vendored UMD build (supabase.js) declares a
+// global `var supabase`, and a top-level `const supabase` in this classic
+// script is a SyntaxError that stops the whole file from running.
+const supabaseClient = window.supabase.createClient(supabaseUrl, supabaseAnonKey);
 
 const $ = (id) => document.getElementById(id);
 const ROLE_STORAGE_KEY = "job-agent-coordinator-role";
@@ -20,7 +23,7 @@ let currentRole = null;     // "seeker" | "agent"
 let currentSeekerId = null; // seeker whose records the board shows / writes
 
 async function refreshSession() {
-  const { data: { session } } = await supabase.auth.getSession();
+  const { data: { session } } = await supabaseClient.auth.getSession();
   currentUser = session?.user ?? null;
 
   $("login-section").classList.toggle("hidden", Boolean(currentUser));
@@ -45,8 +48,8 @@ async function refreshSession() {
 // mirrors it. A row exists only after the user picked a role once.
 async function detectRole(user) {
   const [seeker, agent] = await Promise.all([
-    supabase.from("seekers").select("id").eq("id", user.id).maybeSingle(),
-    supabase.from("agents").select("id").eq("id", user.id).maybeSingle(),
+    supabaseClient.from("seekers").select("id").eq("id", user.id).maybeSingle(),
+    supabaseClient.from("agents").select("id").eq("id", user.id).maybeSingle(),
   ]);
   if (seeker.data) return "seeker";
   if (agent.data) return "agent";
@@ -55,7 +58,7 @@ async function detectRole(user) {
 
 async function chooseRole(role) {
   const table = role === "seeker" ? "seekers" : "agents";
-  const { error } = await supabase.from(table).insert({ id: currentUser.id });
+  const { error } = await supabaseClient.from(table).insert({ id: currentUser.id });
   if (error) {
     $("role-message").textContent = "登録に失敗しました: " + error.message;
     return;
@@ -81,7 +84,7 @@ async function enterBoard() {
 // seeker_agents approval link (the pilot has exactly one seeker).
 async function resolveSeekerId() {
   if (currentRole === "seeker") return currentUser.id;
-  const { data, error } = await supabase
+  const { data, error } = await supabaseClient
     .from("seeker_agents")
     .select("seeker_id")
     .eq("agent_id", currentUser.id)
@@ -94,7 +97,7 @@ async function resolveSeekerId() {
 // agent reads the records of the seeker(s) who approved them, everyone
 // else reads nothing.
 async function loadRecords() {
-  const { data, error } = await supabase
+  const { data, error } = await supabaseClient
     .from("progress_records")
     .select("*")
     .order("updated_at", { ascending: false });
@@ -143,7 +146,7 @@ function resetForm() {
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = $("login-email").value;
-  const { error } = await supabase.auth.signInWithOtp({
+  const { error } = await supabaseClient.auth.signInWithOtp({
     email,
     options: {
       emailRedirectTo: window.location.origin + window.location.pathname,
@@ -155,7 +158,7 @@ $("login-form").addEventListener("submit", async (e) => {
 });
 
 $("logout-button").addEventListener("click", async () => {
-  await supabase.auth.signOut();
+  await supabaseClient.auth.signOut();
   currentRole = null;
   currentSeekerId = null;
   localStorage.removeItem(ROLE_STORAGE_KEY);
@@ -180,13 +183,13 @@ $("record-form").addEventListener("submit", async (e) => {
   const id = $("record-id").value;
   let result;
   if (id) {
-    result = await supabase.from("progress_records").update(payload).eq("id", id);
+    result = await supabaseClient.from("progress_records").update(payload).eq("id", id);
   } else {
     if (!currentSeekerId) {
       $("board-message").textContent = "求職者が特定できません。";
       return;
     }
-    result = await supabase
+    result = await supabaseClient
       .from("progress_records")
       .insert({ ...payload, seeker_id: currentSeekerId });
   }
@@ -199,5 +202,5 @@ $("record-form").addEventListener("submit", async (e) => {
   await loadRecords();
 });
 
-supabase.auth.onAuthStateChange(() => refreshSession());
+supabaseClient.auth.onAuthStateChange(() => refreshSession());
 refreshSession();
