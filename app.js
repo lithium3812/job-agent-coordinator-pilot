@@ -3,6 +3,13 @@
 // ../supabase/schema.sql applied to the Supabase project.
 
 const { supabaseUrl, supabaseAnonKey } = window.SS_CONFIG || {};
+if (!supabaseUrl || !supabaseAnonKey) {
+  // Fail loudly: a silent death here leaves the login form doing a native
+  // submit (page reload) with no request ever sent.
+  document.getElementById("login-message").textContent =
+    "設定ファイル（config.js）が読み込めていません。管理者に連絡してください。";
+  throw new Error("Missing Supabase config in config.js");
+}
 const supabase = window.supabase.createClient(supabaseUrl, supabaseAnonKey);
 
 const $ = (id) => document.getElementById(id);
