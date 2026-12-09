@@ -1,6 +1,14 @@
-// job-agent-coordinator progress board.
+// job-agent-coordinator pilot client.
 // Requires config.js (see config.example.js) and the schema in
 // ../supabase/schema.sql applied to the Supabase project.
+//
+// Views (hash routes, no reload):
+//   #/                      agent: seekers this agent is connected to
+//   #/s/<seekerId>/<tab>    agent: one seeker, tab = availability | board
+//   #/me/<tab>              seeker: own availability / progress
+// The view follows the user's rows: a seekers row gives the seeker view,
+// an agents row the agent view, both rows give both views with a switch
+// in the app bar. New sign-ins can only join as agents.
 
 const { supabaseUrl, supabaseAnonKey } = window.SS_CONFIG || {};
 if (!supabaseUrl || !supabaseAnonKey) {
@@ -16,98 +24,363 @@ if (!supabaseUrl || !supabaseAnonKey) {
 const supabaseClient = window.supabase.createClient(supabaseUrl, supabaseAnonKey);
 
 const $ = (id) => document.getElementById(id);
-const ROLE_STORAGE_KEY = "job-agent-coordinator-role";
+const WEEKDAYS_JA = ["日", "月", "火", "水", "木", "金", "土"];
+const TABS = ["availability", "board"];
+const RETRY_HINT = "画面を再読み込みしてもう一度お試しください。";
 
 let currentUser = null;
-let currentRole = null;     // "seeker" | "agent"
-let currentSeekerId = null; // seeker whose records the board shows / writes
-let activeTab = null;       // "availability" | "board"; null until first entry after login
+let own = { seeker: null, agent: null }; // the user's own seekers / agents rows
+let view = null;            // "seeker" | "agent" (from the route)
+let currentSeeker = null;   // { id, display_name, availability_url } shown in the detail view
+let agentSeekers = null;    // cached { list, error } of seekers this agent is connected to
+let agentNames = new Map(); // seeker view: agent id -> display_name (for hold chips)
+let routeToken = 0;         // ignore results of superseded route renders
+let lastDetailKey = null;   // reset forms when the shown seeker / view changes
+let nameFormMode = null;    // "join" | "name" | "rename"
 
-// Published by the availability demo generator next to the public demo page.
-const AVAILABILITY_URL = "https://lithium3812.github.io/ss-demo-8f3k2/availability.json";
-const WEEKDAYS_JA = ["日", "月", "火", "水", "木", "金", "土"];
+// Tentative holds (仮押さえ), table public.holds. Slots come from the
+// seeker's availability.json, holds from Supabase; they are merged at
+// render time. A hold is active while expires_at > now (48 h after
+// creation, set by the database); expiry is evaluated lazily here.
+// Agents get their own holds with details and other agents' holds only as
+// anonymous busy blocks (rpc seeker_busy_blocks: date and times only).
 let availabilityRequest = 0; // ignore responses from superseded fetches
-
-// Tentative holds (仮押さえ), table public.holds. Slots come from
-// availability.json, holds from Supabase; they are merged at render time.
-// A hold is active while expires_at > now (48 h after creation, set by the
-// database); expiry is evaluated lazily here, there is no cron.
+let recordsRequest = 0;
 let availabilityData = null; // last availability.json payload
-let activeHolds = [];        // last fetched holds (filtered again at render)
+let activeHolds = [];        // holds with details (agent: own; seeker: all)
+let busyBlocks = [];         // agent view: other agents' holds, { date, start, end, busy: true }
 let holdFormSlot = null;     // { date, start, end } of the slot the open hold form belongs to
+
+// Errors: Postgres / PostgREST text never reaches the screen.
+function friendlyError(prefix, error) {
+  if (error) console.error(prefix, error);
+  return prefix + RETRY_HINT;
+}
+
+const seekerLabel = (s) => (s?.display_name ? `${s.display_name}さん` : "名前未設定の求職者");
+const agentLabel = (id) => {
+  const name = agentNames.get(id);
+  return name ? `${name}さん` : "名前未設定のエージェント";
+};
+
+// ------------------------------------------------------------------ session
 
 async function refreshSession() {
   const { data: { session } } = await supabaseClient.auth.getSession();
-  if ((session?.user?.id ?? null) !== (currentUser?.id ?? null)) activeTab = null;
-  currentUser = session?.user ?? null;
-
+  const user = session?.user ?? null;
+  if ((user?.id ?? null) !== (currentUser?.id ?? null)) {
+    agentSeekers = null;
+    agentNames = new Map();
+    lastDetailKey = null;
+  }
+  currentUser = user;
+  $("app-message").textContent = "";
   $("login-section").classList.toggle("hidden", Boolean(currentUser));
   $("session-section").classList.toggle("hidden", !currentUser);
-  $("role-section").classList.add("hidden");
-  $("tab-nav").classList.add("hidden");
-  $("availability-section").classList.add("hidden");
-  $("board-section").classList.add("hidden");
-  $("hold-form-section").classList.add("hidden");
-  if (!currentUser) return;
-
-  $("current-user").textContent = currentUser.email;
-  currentRole = await detectRole(currentUser);
-  if (!currentRole) {
-    // First sign-in: no seekers/agents row yet. Ask for the role once;
-    // chooseRole() creates the matching row.
-    $("role-section").classList.remove("hidden");
+  if (!currentUser) {
+    hideScreens();
     return;
   }
-  localStorage.setItem(ROLE_STORAGE_KEY, currentRole);
-  await enterBoard();
+  $("current-user").textContent = currentUser.email;
+  if (!(await loadOwnRows())) {
+    hideScreens();
+    $("current-role").textContent = "";
+    $("app-message").textContent = friendlyError("利用者情報を読み込めませんでした。");
+    return;
+  }
+  await route();
 }
 
-// The database row is the source of truth for the role; localStorage only
-// mirrors it. A row exists only after the user picked a role once.
-async function detectRole(user) {
+// The database rows decide the views; nothing is kept in localStorage.
+async function loadOwnRows() {
   const [seeker, agent] = await Promise.all([
-    supabaseClient.from("seekers").select("id").eq("id", user.id).maybeSingle(),
-    supabaseClient.from("agents").select("id").eq("id", user.id).maybeSingle(),
+    supabaseClient.from("seekers").select("id, display_name, availability_url").eq("id", currentUser.id).maybeSingle(),
+    supabaseClient.from("agents").select("id, display_name").eq("id", currentUser.id).maybeSingle(),
   ]);
-  if (seeker.data) return "seeker";
-  if (agent.data) return "agent";
+  if (seeker.error || agent.error) {
+    console.error("own rows", seeker.error, agent.error);
+    return false;
+  }
+  own = { seeker: seeker.data, agent: agent.data };
+  return true;
+}
+
+// ------------------------------------------------------------------ routing
+
+function parseRoute(hash) {
+  const h = String(hash || "");
+  if (h === "#/" ) return { view: "agent", list: true };
+  let m = /^#\/me\/(availability|board)$/.exec(h);
+  if (m) return { view: "seeker", tab: m[1] };
+  m = /^#\/s\/([0-9a-fA-F-]{36})\/(availability|board)$/.exec(h);
+  if (m) return { view: "agent", seekerId: m[1].toLowerCase(), tab: m[2] };
   return null;
 }
 
-async function chooseRole(role) {
-  const table = role === "seeker" ? "seekers" : "agents";
-  const { error } = await supabaseClient.from(table).insert({ id: currentUser.id });
-  if (error) {
-    $("role-message").textContent = "登録に失敗しました: " + error.message;
-    return;
+const defaultRoute = () => (own.seeker ? "#/me/availability" : "#/");
+const tabRoute = (tab) => (view === "seeker" ? `#/me/${tab}` : `#/s/${currentSeeker.id}/${tab}`);
+
+function hideScreens() {
+  for (const id of ["join-section", "list-section", "detail-head", "tab-nav",
+    "availability-section", "board-section", "hold-form-section"]) {
+    $(id).classList.add("hidden");
   }
-  currentRole = role;
-  localStorage.setItem(ROLE_STORAGE_KEY, role);
-  $("role-section").classList.add("hidden");
-  await enterBoard();
+  holdFormSlot = null;
 }
 
-// Default tab right after login is availability; later session refreshes
-// (onAuthStateChange) keep whichever tab the user is on.
-function showTab(tab) {
-  activeTab = tab;
+async function route() {
+  const token = ++routeToken;
+  hideScreens();
+  if (!currentUser) return;
+  if (!own.seeker && !own.agent) {
+    view = null;
+    renderAppbar();
+    showNameForm("join");
+    return;
+  }
+  const r = parseRoute(location.hash);
+  if (!r || (r.view === "seeker" && !own.seeker) || (r.view === "agent" && !own.agent)) {
+    location.replace(defaultRoute()); // fires hashchange -> route()
+    return;
+  }
+  view = r.view;
+  renderAppbar();
+  if (view === "agent" && !own.agent.display_name) {
+    showNameForm("name");
+    return;
+  }
+  if (r.list) {
+    await showSeekerList(token);
+    return;
+  }
+  if (view === "seeker") {
+    currentSeeker = own.seeker;
+  } else {
+    const res = await getAgentSeekers();
+    if (token !== routeToken) return;
+    const seeker = (res.list || []).find((s) => s.id === r.seekerId);
+    if (!seeker) {
+      location.replace("#/"); // not one of this agent's seekers
+      return;
+    }
+    currentSeeker = seeker;
+  }
+  showDetail(r.tab);
+}
+
+function renderAppbar() {
+  $("current-role").textContent =
+    view === "agent" ? "エージェントとしてログイン中" :
+    view === "seeker" ? "求職者としてログイン中" : "";
+  const both = Boolean(own.seeker && own.agent);
+  $("view-switch").classList.toggle("hidden", !both || !view);
+  $("view-switch").textContent = view === "agent" ? "求職者として表示" : "エージェントとして表示";
+}
+
+// ------------------------------------------------------- join / agent name
+
+function showNameForm(mode) {
+  nameFormMode = mode;
+  const titles = { join: "エージェントとして参加する", name: "お名前を設定してください", rename: "表示名の変更" };
+  $("join-title").textContent = titles[mode];
+  $("join-submit").textContent = mode === "join" ? "参加する" : "保存";
+  $("join-cancel").classList.toggle("hidden", mode !== "rename");
+  $("join-message").textContent = "";
+  $("join-name").value = mode === "rename" ? (own.agent?.display_name ?? "") : "";
+  $("join-section").classList.remove("hidden");
+}
+
+async function submitNameForm() {
+  const name = $("join-name").value.trim();
+  if (!name) {
+    $("join-message").textContent = "お名前を入力してください。";
+    return;
+  }
+  let failed = false;
+  if (nameFormMode === "join") {
+    // Creates the agents row only; the database connects it to the seeker.
+    const { error } = await supabaseClient.from("agents").insert({ id: currentUser.id, display_name: name });
+    failed = Boolean(error) && friendlyError("登録できませんでした。", error);
+  } else {
+    const { data, error } = await supabaseClient
+      .from("agents").update({ display_name: name }).eq("id", currentUser.id).select("id");
+    if (error || !data || data.length === 0) failed = friendlyError("保存できませんでした。", error);
+  }
+  if (failed) {
+    $("join-message").textContent = failed;
+    return;
+  }
+  agentSeekers = null;
+  if (!(await loadOwnRows())) {
+    $("join-message").textContent = friendlyError("利用者情報を読み込めませんでした。");
+    return;
+  }
+  if (location.hash === "#/") await route();
+  else location.hash = "#/";
+}
+
+// ------------------------------------------------------- agent: seeker list
+
+async function getAgentSeekers() {
+  if (agentSeekers && !agentSeekers.error) return agentSeekers;
+  const links = await supabaseClient.from("seeker_agents").select("seeker_id").eq("agent_id", currentUser.id);
+  if (links.error) {
+    console.error("seeker_agents", links.error);
+    return (agentSeekers = { list: null, error: true });
+  }
+  const ids = (links.data ?? []).map((l) => l.seeker_id);
+  if (ids.length === 0) return (agentSeekers = { list: [], error: false });
+  const seekers = await supabaseClient.from("seekers").select("id, display_name, availability_url").in("id", ids);
+  if (seekers.error) {
+    console.error("seekers", seekers.error);
+    return (agentSeekers = { list: null, error: true });
+  }
+  const list = (seekers.data ?? []).sort((a, b) =>
+    String(a.display_name ?? "").localeCompare(String(b.display_name ?? ""), "ja"));
+  return (agentSeekers = { list, error: false });
+}
+
+async function showSeekerList(token) {
+  $("list-section").classList.remove("hidden");
+  $("my-name").textContent = own.agent?.display_name ?? "";
+  $("seeker-list").innerHTML = "";
+  $("list-empty").classList.add("hidden");
+  $("list-message").textContent = "";
+  agentSeekers = null; // the list always shows the current links
+  const res = await getAgentSeekers();
+  if (token !== routeToken) return;
+  if (res.error) {
+    $("list-message").textContent = friendlyError("求職者の一覧を読み込めませんでした。");
+    return;
+  }
+  if (res.list.length === 0) {
+    $("list-empty").classList.remove("hidden");
+    return;
+  }
+  const ids = res.list.map((s) => s.id);
+  // Summaries: own active holds; latest and next date over the seeker's
+  // progress records (shared with every connected agent).
+  const [holds, records] = await Promise.all([
+    supabaseClient.from("holds").select("seeker_id")
+      .eq("agent_id", currentUser.id).in("seeker_id", ids).gt("expires_at", new Date().toISOString()),
+    supabaseClient.from("progress_records").select("seeker_id, company, stage, next_date, updated_at")
+      .in("seeker_id", ids).order("updated_at", { ascending: false }),
+  ]);
+  if (token !== routeToken) return;
+  if (holds.error || records.error) {
+    $("list-message").textContent = friendlyError("一部の情報を読み込めませんでした。", holds.error || records.error);
+  }
+  const today = todayJst();
+  for (const s of res.list) {
+    const holdCount = (holds.data ?? []).filter((h) => h.seeker_id === s.id).length;
+    const recs = (records.data ?? []).filter((r) => r.seeker_id === s.id);
+    const next = recs.map((r) => r.next_date).filter((d) => d && String(d) >= today).sort()[0];
+    $("seeker-list").appendChild(seekerRow(s, holdCount, recs[0], next, !records.error));
+  }
+}
+
+function seekerRow(seeker, holdCount, latest, next, recordsLoaded) {
+  const a = document.createElement("a");
+  a.className = "seeker-row";
+  a.href = `#/s/${seeker.id}/availability`;
+  a.dataset.seekerId = seeker.id;
+  const head = document.createElement("div");
+  head.className = "seeker-row-head";
+  const name = document.createElement("span");
+  name.className = "seeker-name";
+  name.textContent = seekerLabel(seeker);
+  head.appendChild(name);
+  if (holdCount > 0) {
+    const badge = document.createElement("span");
+    badge.className = "hold-badge";
+    badge.textContent = `仮押さえ中 ${holdCount}件`;
+    head.appendChild(badge);
+  }
+  a.appendChild(head);
+  if (recordsLoaded) {
+    const line = document.createElement("div");
+    line.className = "seeker-row-line";
+    if (latest) {
+      line.append("最新の進捗：" + latest.company + " ");
+      const stage = document.createElement("span");
+      stage.className = "badge";
+      stage.dataset.stage = latest.stage;
+      stage.textContent = latest.stage;
+      line.appendChild(stage);
+    } else {
+      line.textContent = "進捗の記録はまだありません";
+    }
+    a.appendChild(line);
+    if (next) {
+      const n = document.createElement("div");
+      n.className = "seeker-row-line muted";
+      n.textContent = "次回：" + formatDayHeading(next);
+      a.appendChild(n);
+    }
+  }
+  return a;
+}
+
+// ------------------------------------------------------------ detail view
+
+function showDetail(tab) {
+  const isAgent = view === "agent";
+  const key = `${view}:${currentSeeker.id}`;
+  if (key !== lastDetailKey) {
+    lastDetailKey = key;
+    availabilityData = null;
+    activeHolds = [];
+    busyBlocks = [];
+    $("availability-days").innerHTML = "";
+    $("records-body").innerHTML = "";
+    resetForm();
+    $("record-form-message").textContent = "";
+    $("board-message").textContent = "";
+    $("availability-message").textContent = "";
+  }
+  const label = seekerLabel(currentSeeker);
+  $("detail-head").classList.toggle("hidden", !isAgent);
+  $("detail-title").textContent = label;
+  $("availability-heading").textContent = isAgent ? `${label}の空き時間` : "あなたの空き時間";
+  $("availability-legend").classList.toggle("hidden", !isAgent);
+  $("board-heading").textContent = isAgent ? `${label}の選考進捗` : "あなたの選考進捗";
+  $("board-lead").textContent = isAgent
+    ? `記録した進捗は、${label}と、${label}とつながっているエージェント全員に共有されます。`
+    : "エージェントが記録した進捗です（閲覧のみ）。";
+  $("record-form-card").classList.toggle("hidden", !isAgent);
+
+  $("tab-nav").classList.remove("hidden");
   for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
     btn.setAttribute("aria-selected", String(btn.dataset.tab === tab));
   }
   $("availability-section").classList.toggle("hidden", tab !== "availability");
   $("board-section").classList.toggle("hidden", tab !== "board");
   if (tab === "availability") loadAvailability();
+  else loadRecords();
 }
+
+// ------------------------------------------------------------ availability
 
 async function loadAvailability() {
   const request = ++availabilityRequest;
+  const seeker = currentSeeker;
   $("availability-message").textContent = "";
-  const holdsPromise = fetchActiveHolds(); // never rejects
+  if (!seeker.availability_url) {
+    availabilityData = null;
+    $("availability-updated").textContent = "";
+    $("availability-days").innerHTML = "";
+    $("availability-message").textContent = view === "agent"
+      ? `${seekerLabel(seeker)}の空き時間はまだ共有されていません。`
+      : "空き時間の共有が設定されていません。";
+    return;
+  }
+  const holdsPromise = fetchHolds(seeker.id); // never rejects
   let data;
   try {
     // no-store skips the browser cache; the query string also gets past the
     // GitHub Pages CDN cache (max-age=600).
-    const res = await fetch(AVAILABILITY_URL + "?t=" + Date.now(), { cache: "no-store" });
+    const url = seeker.availability_url;
+    const res = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
     if (!res.ok) throw new Error("HTTP " + res.status);
     data = await res.json();
     if (!data || !Array.isArray(data.days)) throw new Error("unexpected format");
@@ -123,27 +396,49 @@ async function loadAvailability() {
   if (request !== availabilityRequest) return;
   availabilityData = data;
   activeHolds = holds.holds;
+  busyBlocks = holds.busy;
   renderAvailability();
   if (holds.error) {
-    $("availability-message").textContent = "仮押さえを読み込めませんでした: " + holds.error;
+    $("availability-message").textContent = "仮押さえを読み込めませんでした。時間をおいて再度お試しください。";
   }
 }
 
-// RLS does the filtering: the seeker and their approved agents see the
-// seeker's holds, everyone else sees none.
-async function fetchActiveHolds() {
+// Filtered explicitly by seeker (and, for agents, by owner). RLS stays the
+// enforcement: an agent can only read its own holds in detail anyway.
+async function fetchHolds(seekerId) {
+  const isAgent = view === "agent";
   try {
-    const { data, error } = await supabaseClient
+    let q = supabaseClient
       .from("holds")
-      .select("*")
-      .gt("expires_at", new Date().toISOString())
-      .order("date")
-      .order("start_time");
-    if (error) return { holds: [], error: error.message };
-    return { holds: (data ?? []).map(normalizeHold), error: null };
+      .select("id, seeker_id, agent_id, date, start_time, end_time, company, memo, expires_at")
+      .eq("seeker_id", seekerId)
+      .gt("expires_at", new Date().toISOString());
+    if (isAgent) q = q.eq("agent_id", currentUser.id);
+    q = q.order("date").order("start_time");
+    const busyQ = isAgent
+      ? supabaseClient.rpc("seeker_busy_blocks", { target_seeker: seekerId })
+      : Promise.resolve({ data: [], error: null });
+    const namesQ = isAgent ? Promise.resolve() : loadAgentNames();
+    const [h, b] = await Promise.all([q, busyQ, namesQ]);
+    if (h.error || b.error) console.error("holds", h.error, b.error);
+    return {
+      holds: (h.data ?? []).map(normalizeHold),
+      busy: (b.data ?? []).map(normalizeBusy),
+      error: Boolean(h.error || b.error),
+    };
   } catch (err) {
-    return { holds: [], error: String(err?.message ?? err) };
+    console.error("holds", err);
+    return { holds: [], busy: [], error: true };
   }
+}
+
+async function loadAgentNames() {
+  const { data, error } = await supabaseClient.from("agents").select("id, display_name");
+  if (error) {
+    console.error("agents", error);
+    return;
+  }
+  agentNames = new Map((data ?? []).filter((a) => a.display_name).map((a) => [a.id, a.display_name]));
 }
 
 // Postgres returns time columns as "HH:MM:SS"; availability.json uses "HH:MM".
@@ -151,9 +446,18 @@ function normalizeHold(h) {
   return { ...h, date: String(h.date), start: String(h.start_time).slice(0, 5), end: String(h.end_time).slice(0, 5) };
 }
 
-function isActiveHold(h) {
-  return new Date(h.expires_at).getTime() > Date.now();
+function normalizeBusy(b) {
+  const start = String(b.start_time).slice(0, 5);
+  const end = String(b.end_time).slice(0, 5);
+  return { busy: true, date: String(b.date), start, end, key: `busy:${b.date}:${start}:${end}` };
 }
+
+// Busy blocks are already filtered to active ones by the database.
+function isActiveHold(h) {
+  return h.busy || new Date(h.expires_at).getTime() > Date.now();
+}
+
+const itemKey = (h) => (h.busy ? h.key : h.id);
 
 const toMinutes = (hhmm) => {
   const m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm ?? ""));
@@ -162,7 +466,8 @@ const toMinutes = (hhmm) => {
 const fromMinutes = (min) =>
   `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 
-// Split a free slot into free / held segments using the day's active holds.
+// Split a free slot into free / held segments using the day's active holds
+// and busy blocks.
 function splitSlot(slot, dayHolds) {
   const slotStart = toMinutes(slot.start);
   const slotEnd = toMinutes(slot.end);
@@ -194,11 +499,13 @@ function renderAvailability() {
   const container = $("availability-days");
   container.innerHTML = "";
   const holds = activeHolds.filter(isActiveHold);
+  const items = holds.concat(busyBlocks);
   const days = data.days.map((day) => ({
     date: String(day.date),
     slots: Array.isArray(day.slots) ? day.slots : [],
   }));
-  // A hold whose day is no longer in availability.json is still listed.
+  // A hold (with details) whose day is no longer in availability.json is
+  // still listed.
   for (const hold of holds) {
     if (!days.some((day) => day.date === hold.date)) days.push({ date: hold.date, slots: [] });
   }
@@ -211,7 +518,7 @@ function renderAvailability() {
     const h = document.createElement("h3");
     h.textContent = formatDayHeading(day.date);
     section.appendChild(h);
-    const dayHolds = holds.filter((hold) => hold.date === day.date);
+    const dayItems = items.filter((item) => item.date === day.date);
     if (day.slots.length === 0) {
       const none = document.createElement("span");
       none.className = "avail-none";
@@ -222,10 +529,10 @@ function renderAvailability() {
     for (const slot of day.slots) {
       const row = document.createElement("div");
       row.className = "avail-row";
-      for (const seg of splitSlot(slot, dayHolds)) {
+      for (const seg of splitSlot(slot, dayItems)) {
         if (seg.hold) {
-          shown.add(seg.hold.id);
-          row.appendChild(holdChip(seg.hold));
+          shown.add(itemKey(seg.hold));
+          row.appendChild(seg.hold.busy ? busyChip(seg.hold) : holdChip(seg.hold));
         } else {
           row.appendChild(freeChip(day.date, slot, seg));
         }
@@ -233,8 +540,8 @@ function renderAvailability() {
       section.appendChild(row);
     }
     // Holds that no longer fall inside any current free slot (e.g. the
-    // calendar changed after the hold was placed).
-    const outside = dayHolds.filter((hold) => !shown.has(hold.id));
+    // calendar changed after the hold was placed). Holds with details only.
+    const outside = dayItems.filter((item) => !item.busy && !shown.has(item.id));
     if (outside.length > 0) {
       const row = document.createElement("div");
       row.className = "avail-row";
@@ -252,7 +559,7 @@ function renderAvailability() {
 // Free part of a slot. Agents can click it to open the hold form.
 function freeChip(date, slot, seg) {
   const text = `${seg.start}–${seg.end}`;
-  if (currentRole !== "agent") {
+  if (view !== "agent") {
     const chip = document.createElement("span");
     chip.className = "avail-slot";
     chip.textContent = text;
@@ -267,12 +574,21 @@ function freeChip(date, slot, seg) {
   return btn;
 }
 
+// Another agent's hold: time only. Not clickable; no company, memo, agent
+// or expiry (the data never reaches the client).
+function busyChip(block) {
+  const chip = document.createElement("span");
+  chip.className = "busy-chip";
+  chip.textContent = `予定あり ${block.start}–${block.end}`;
+  return chip;
+}
+
 function holdChip(hold) {
   const chip = document.createElement("span");
   chip.className = "hold-chip";
   chip.dataset.holdId = hold.id;
   // Split into spans for layout only; the chip's textContent stays
-  // "仮押さえ中 HH:MM–HH:MM 企業（期限 M/D HH:MM）[ メモ：…][解除|取消]".
+  // "仮押さえ中 HH:MM–HH:MM 企業（期限 M/D HH:MM）[ エージェント][ メモ：…][解除|取消]".
   const part = (className, text) => {
     const span = document.createElement("span");
     span.className = className;
@@ -285,6 +601,7 @@ function holdChip(hold) {
     part("hold-company", hold.company),
     part("hold-expiry", `（期限 ${formatJstShort(hold.expires_at)}）`),
   );
+  if (view === "seeker") chip.append(" ", part("hold-agent", agentLabel(hold.agent_id)));
   if (hold.memo) {
     const memo = document.createElement("span");
     memo.className = "hold-memo";
@@ -292,8 +609,8 @@ function holdChip(hold) {
     chip.appendChild(memo);
   }
   let verb = null;
-  if (currentRole === "seeker") verb = "解除";
-  else if (currentRole === "agent" && hold.agent_id === currentUser?.id) verb = "取消";
+  if (view === "seeker") verb = "解除";
+  else if (view === "agent" && hold.agent_id === currentUser?.id) verb = "取消";
   if (verb) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -312,18 +629,15 @@ async function deleteHold(hold, verb) {
   // (zero rows, no error) is reported instead of silently "succeeding".
   const { data, error } = await supabaseClient.from("holds").delete().eq("id", hold.id).select("id");
   let message;
-  if (error) message = `${verb}に失敗しました: ` + error.message;
-  else if (!data || data.length === 0) message = `${verb}できませんでした（権限がないか、既に削除されています）。`;
-  else message = `仮押さえを${verb}しました。`;
+  if (error) message = friendlyError(`${verb}できませんでした。`, error);
+  else if (!data || data.length === 0) {
+    message = `${verb}できませんでした。すでに解除・取消されている可能性があります。最新の状態を表示しました。`;
+  } else message = `仮押さえを${verb}しました。`;
   await loadAvailability();
   $("availability-message").textContent = message;
 }
 
 function openHoldForm(date, slot, seg) {
-  if (!currentSeekerId) {
-    $("availability-message").textContent = "承認された求職者がまだいないため、仮押さえできません。";
-    return;
-  }
   holdFormSlot = { date, start: slot.start, end: slot.end };
   $("hold-form").reset();
   $("hold-form-error").textContent = "";
@@ -350,6 +664,7 @@ function closeHoldForm() {
 }
 
 // Client-side checks; the database enforces range, company and overlap again.
+// Only the agent's own holds carry a company; busy blocks are named generically.
 function validateHold(slot, start, end, company) {
   if (!company) return "企業名を入力してください。";
   const s = toMinutes(start);
@@ -359,8 +674,9 @@ function validateHold(slot, start, end, company) {
   if (s < toMinutes(slot.start) || e > toMinutes(slot.end)) {
     return `空き時間（${slot.start}–${slot.end}）の範囲内で指定してください。`;
   }
-  const clash = activeHolds.find((h) =>
+  const clash = activeHolds.concat(busyBlocks).find((h) =>
     isActiveHold(h) && h.date === slot.date && toMinutes(h.start) < e && s < toMinutes(h.end));
+  if (clash?.busy) return `ほかの予定（${clash.start}–${clash.end}）と重なっています。`;
   if (clash) return `既存の仮押さえ（${clash.start}–${clash.end} ${clash.company}）と重なっています。`;
   return null;
 }
@@ -391,43 +707,31 @@ function formatGeneratedAt(value) {
   return `${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
 }
 
-async function enterBoard() {
-  $("tab-nav").classList.remove("hidden");
-  showTab(activeTab ?? "availability");
-  currentSeekerId = await resolveSeekerId();
-  if (!currentSeekerId) {
-    $("board-message").textContent =
-      "承認された求職者がまだいません。求職者に承認されると、ここに進捗が表示されます。";
-  }
-  await loadRecords();
+// Today's date in JST as "YYYY-MM-DD".
+function todayJst() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date());
 }
 
-// Whose records does the form write to? For the seeker it is themselves.
-// For an agent it is the seeker who approved them, resolved through the
-// seeker_agents approval link (the pilot has exactly one seeker).
-async function resolveSeekerId() {
-  if (currentRole === "seeker") return currentUser.id;
-  const { data, error } = await supabaseClient
-    .from("seeker_agents")
-    .select("seeker_id")
-    .eq("agent_id", currentUser.id)
-    .limit(1);
-  if (error || !data || data.length === 0) return null;
-  return data[0].seeker_id;
-}
+// ------------------------------------------------------------------- board
 
-// RLS does the filtering: the seeker reads their own records, an approved
-// agent reads the records of the seeker(s) who approved them, everyone
-// else reads nothing.
+// All of the seeker's records, for the seeker and for every connected
+// agent. No attribution: updated_by is not even selected.
 async function loadRecords() {
+  const request = ++recordsRequest;
+  const isAgent = view === "agent";
   const { data, error } = await supabaseClient
     .from("progress_records")
-    .select("*")
+    .select("id, company, role, stage, next_date, memo, updated_at")
+    .eq("seeker_id", currentSeeker.id)
     .order("updated_at", { ascending: false });
+  if (request !== recordsRequest) return;
   if (error) {
-    $("board-message").textContent = "読み込みに失敗しました: " + error.message;
+    $("board-message").textContent = friendlyError("進捗を読み込めませんでした。", error);
     return;
   }
+  $("board-message").textContent = "";
   const body = $("records-body");
   body.innerHTML = "";
   if (data.length === 0) {
@@ -435,7 +739,9 @@ async function loadRecords() {
     tr.className = "empty-row";
     const td = document.createElement("td");
     td.colSpan = 6;
-    td.textContent = "まだ記録がありません";
+    td.textContent = isAgent
+      ? "まだ記録がありません。下のフォームから追加できます。"
+      : "エージェントが記録すると、ここに表示されます。";
     tr.appendChild(td);
     body.appendChild(tr);
   }
@@ -459,12 +765,14 @@ async function loadRecords() {
     }
     const td = document.createElement("td");
     td.className = "rec-actions";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn btn-small btn-secondary";
-    btn.textContent = "編集";
-    btn.addEventListener("click", () => fillForm(r));
-    td.appendChild(btn);
+    if (isAgent) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-small btn-secondary";
+      btn.textContent = "編集";
+      btn.addEventListener("click", () => fillForm(r));
+      td.appendChild(btn);
+    }
     tr.appendChild(td);
     body.appendChild(tr);
   }
@@ -479,14 +787,17 @@ function fillForm(r) {
   $("record-memo").value = r.memo ?? "";
   $("form-title").textContent = "編集";
   $("form-cancel").classList.remove("hidden");
+  $("record-form-message").textContent = "";
 }
 
 function resetForm() {
   $("record-form").reset();
   $("record-id").value = "";
-  $("form-title").textContent = "新規追加";
+  $("form-title").textContent = currentSeeker ? `${seekerLabel(currentSeeker)}の進捗を追加` : "進捗を追加";
   $("form-cancel").classList.add("hidden");
 }
+
+// ------------------------------------------------------------------ events
 
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -497,25 +808,41 @@ $("login-form").addEventListener("submit", async (e) => {
       emailRedirectTo: window.location.origin + window.location.pathname,
     },
   });
+  if (error) console.error("signInWithOtp", error);
   $("login-message").textContent = error
-    ? "送信に失敗しました: " + error.message
+    ? "ログインリンクを送信できませんでした。時間をおいてもう一度お試しください。"
     : "ログインリンクを送信しました。メールを確認してください。";
 });
 
 $("logout-button").addEventListener("click", async () => {
   await supabaseClient.auth.signOut();
-  currentRole = null;
-  currentSeekerId = null;
-  localStorage.removeItem(ROLE_STORAGE_KEY);
+  own = { seeker: null, agent: null };
+  view = null;
+  currentSeeker = null;
+  history.replaceState(null, "", window.location.pathname + window.location.search);
   await refreshSession();
 });
 
+$("view-switch").addEventListener("click", () => {
+  location.hash = view === "agent" ? "#/me/availability" : "#/";
+});
+
 for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
-  btn.addEventListener("click", () => showTab(btn.dataset.tab));
+  btn.addEventListener("click", () => {
+    if (TABS.includes(btn.dataset.tab) && currentSeeker) location.hash = tabRoute(btn.dataset.tab);
+  });
 }
 
-$("role-seeker").addEventListener("click", () => chooseRole("seeker"));
-$("role-agent").addEventListener("click", () => chooseRole("agent"));
+$("join-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  submitNameForm();
+});
+$("join-cancel").addEventListener("click", () => route());
+$("my-name-edit").addEventListener("click", () => {
+  $("list-section").classList.add("hidden");
+  showNameForm("rename");
+});
+$("list-reload").addEventListener("click", () => route());
 
 $("form-cancel").addEventListener("click", resetForm);
 
@@ -539,14 +866,15 @@ $("hold-form").addEventListener("submit", async (e) => {
     $("hold-form-error").textContent = invalid;
     return;
   }
-  if (!currentSeekerId) {
-    $("hold-form-error").textContent = "求職者が特定できません。";
+  if (view !== "agent" || !currentSeeker) {
+    closeHoldForm();
+    location.hash = "#/";
     return;
   }
   const { data, error } = await supabaseClient
     .from("holds")
     .insert({
-      seeker_id: currentSeekerId,
+      seeker_id: currentSeeker.id,
       agent_id: currentUser.id,
       date: slot.date,
       start_time: start,
@@ -557,9 +885,10 @@ $("hold-form").addEventListener("submit", async (e) => {
     .select()
     .single();
   if (error) {
+    if (error.code === "23P01") console.error("hold overlap", error);
     $("hold-form-error").textContent = error.code === "23P01"
-      ? "既存の仮押さえと時間が重なっています。最新の状態を表示しました。"
-      : "仮押さえに失敗しました: " + error.message;
+      ? "ほかの予定と時間が重なっています。最新の状態を表示しました。"
+      : friendlyError("仮押さえできませんでした。", error);
     // Show whatever is held now (e.g. a hold placed meanwhile).
     await loadAvailability();
     return;
@@ -572,34 +901,40 @@ $("hold-form").addEventListener("submit", async (e) => {
 
 $("record-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (view !== "agent" || !currentSeeker) {
+    $("record-form-message").textContent = "求職者を選び直してください。";
+    location.hash = "#/";
+    return;
+  }
   const payload = {
     company: $("record-company").value,
     role: $("record-role").value || null,
     stage: $("record-stage").value,
     next_date: $("record-next-date").value || null,
     memo: $("record-memo").value || null,
-    updated_by: currentUser.id,
+    updated_by: currentUser.id, // required by RLS; never displayed
   };
   const id = $("record-id").value;
-  let result;
+  let message = "保存しました。";
+  let ok = true;
   if (id) {
-    result = await supabaseClient.from("progress_records").update(payload).eq("id", id);
+    const { data, error } = await supabaseClient
+      .from("progress_records").update(payload).eq("id", id).eq("seeker_id", currentSeeker.id).select("id");
+    if (error) { ok = false; message = friendlyError("保存できませんでした。", error); }
+    else if (!data || data.length === 0) { ok = false; message = "保存できませんでした。最新の状態を表示しました。"; }
   } else {
-    if (!currentSeekerId) {
-      $("board-message").textContent = "求職者が特定できません。";
-      return;
-    }
-    result = await supabaseClient
+    const { error } = await supabaseClient
       .from("progress_records")
-      .insert({ ...payload, seeker_id: currentSeekerId });
+      .insert({ ...payload, seeker_id: currentSeeker.id });
+    if (error) { ok = false; message = friendlyError("保存できませんでした。", error); }
   }
-  if (result.error) {
-    $("board-message").textContent = "保存に失敗しました: " + result.error.message;
-    return;
-  }
-  $("board-message").textContent = "保存しました。";
-  resetForm();
+  if (ok) resetForm();
   await loadRecords();
+  $("record-form-message").textContent = message;
+});
+
+window.addEventListener("hashchange", () => {
+  if (currentUser) route();
 });
 
 supabaseClient.auth.onAuthStateChange(() => refreshSession());

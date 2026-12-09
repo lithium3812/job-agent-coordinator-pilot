@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>空き時間共有（パイロット）</title>
-  <link rel="stylesheet" href="styles.css?v=1">
+  <link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
   <!-- App bar (signed-in screens only; hidden by CSS while the login card
@@ -12,22 +12,29 @@
   <header class="appbar">
     <div class="appbar-inner">
       <div class="appbar-title">空き時間共有（パイロット）</div>
-      <!-- Signed-in header -->
+      <!-- Signed-in header: who is signed in, as what. The view switch is
+           shown only to a user who is both a seeker and an agent. -->
       <section id="session-section" class="hidden session">
-        <span id="current-user" class="session-user"></span>
+        <span class="session-who">
+          <span id="current-role" class="session-role"></span>
+          <span id="current-user" class="session-user"></span>
+        </span>
+        <button id="view-switch" type="button" class="hidden btn-link"></button>
         <button id="logout-button" type="button" class="btn-link">ログアウト</button>
       </section>
     </div>
   </header>
 
   <main class="container">
+    <p id="app-message" class="notice notice-error" role="alert"></p>
+
     <!-- Login (magic link) -->
     <section id="login-section" class="login">
       <div class="card login-card">
         <h1>空き時間共有（パイロット）</h1>
-        <p class="lead">求職者の空き時間と選考進捗を、承認されたエージェントと安全に共有します。</p>
+        <p class="lead">求職者の空き時間と選考進捗を、つながっているエージェントと共有します。</p>
         <form id="login-form" class="stack">
-          <p class="help">メールアドレスにログインリンクを送ります。</p>
+          <p class="help">求職者から受け取ったリンクから、メールアドレスでログインしてください。</p>
           <div class="field">
             <label for="login-email">メールアドレス</label>
             <input id="login-email" type="email" required autocomplete="email" placeholder="name@example.com">
@@ -38,33 +45,64 @@
       </div>
     </section>
 
-    <!-- First sign-in: pick a role once. The choice creates the matching
-         row in seekers / agents and is stored in localStorage. -->
-    <section id="role-section" class="hidden card role-card">
-      <h2>利用区分の選択</h2>
-      <p class="muted section-lead">初回のみ、どちらとして使うか選んでください。</p>
-      <div class="choice-grid">
-        <button id="role-seeker" type="button" class="choice">求職者として使う</button>
-        <button id="role-agent" type="button" class="choice">エージェントとして使う</button>
-      </div>
-      <p id="role-message" class="notice notice-error" role="alert"></p>
+    <!-- First sign-in: join as an agent (creates the agents row; the
+         database connects it to the pilot seeker). Also shown to an agent
+         whose name is not set yet, and for changing the name. -->
+    <section id="join-section" class="hidden card join-card">
+      <h2 id="join-title">エージェントとして参加する</h2>
+      <form id="join-form" class="stack">
+        <div class="field">
+          <label for="join-name">お名前（求職者に表示されます）</label>
+          <input id="join-name" required maxlength="50" autocomplete="name">
+        </div>
+        <div class="actions">
+          <button id="join-submit" type="submit" class="btn btn-primary">参加する</button>
+          <button id="join-cancel" type="button" class="hidden btn btn-secondary">キャンセル</button>
+        </div>
+      </form>
+      <p id="join-message" class="notice notice-error" role="alert"></p>
     </section>
 
-    <!-- Tabs (shown once signed in with a role). Switching only toggles
-         sections; no navigation or reload. -->
+    <!-- Agent: the seekers this agent is connected to. -->
+    <section id="list-section" class="hidden">
+      <h2>担当している求職者</h2>
+      <p class="muted small section-lead">求職者を選ぶと、空き時間と選考進捗を確認できます。</p>
+      <p id="list-message" class="notice" role="status"></p>
+      <div id="seeker-list" class="seeker-list"></div>
+      <div id="list-empty" class="hidden card empty-card">
+        <p><strong>まだつながっている求職者がいません。</strong></p>
+        <p class="muted small">求職者から受け取ったリンクを開いてログインしたか確認し、解決しない場合は求職者にご連絡ください。</p>
+        <button id="list-reload" type="button" class="btn btn-secondary">再読み込み</button>
+      </div>
+      <p class="muted small my-name">
+        表示名：<span id="my-name"></span>
+        <button id="my-name-edit" type="button" class="btn-link">変更</button>
+      </p>
+    </section>
+
+    <!-- Detail header: seeker name; back link for agents only. -->
+    <div id="detail-head" class="hidden detail-head">
+      <a id="back-link" class="back-link" href="#/">← 求職者一覧</a>
+      <h1 id="detail-title" class="detail-title"></h1>
+    </div>
+
+    <!-- Tabs. Switching changes the URL hash only; no reload. -->
     <nav id="tab-nav" class="hidden segmented" role="tablist">
       <button type="button" role="tab" id="tab-availability" data-tab="availability" aria-controls="availability-section">空き時間</button>
       <button type="button" role="tab" id="tab-board" data-tab="board" aria-controls="board-section">進捗ボード</button>
     </nav>
 
-    <!-- Availability: rendered from availability.json published next to the
-         public demo by its generator. -->
+    <!-- Availability: rendered from the seeker's availability.json. -->
     <section id="availability-section" class="hidden" role="tabpanel">
       <div class="section-head">
-        <h2>空き時間</h2>
+        <h2 id="availability-heading">空き時間</h2>
         <p id="availability-updated" class="pill"></p>
       </div>
       <p class="muted small section-lead">平日 10:00–20:00 の範囲で、予定の前後30分を除いた空き時間です。</p>
+      <p id="availability-legend" class="hidden legend small">
+        <span class="legend-item"><span class="legend-swatch legend-hold"></span>仮押さえ中＝あなたの仮押さえ</span>
+        <span class="legend-item"><span class="legend-swatch legend-busy"></span>予定あり＝ほかの予定（内容は表示されません）</span>
+      </p>
       <p id="availability-message" class="notice" role="status"></p>
       <div id="availability-days" class="day-list"></div>
 
@@ -96,7 +134,7 @@
             <label for="hold-memo">メモ（任意）</label>
             <input id="hold-memo" maxlength="200">
           </div>
-          <p class="help">仮押さえは作成から48時間で自動的に失効します。</p>
+          <p class="help">仮押さえは作成から48時間で自動的に失効します。ほかのエージェントには時間だけが「予定あり」と表示されます。</p>
           <p id="hold-form-error" class="notice notice-error" role="alert"></p>
           <div class="actions">
             <button type="submit" class="btn btn-primary">仮押さえする</button>
@@ -107,9 +145,11 @@
     </section>
 
     <!-- Board: the table is kept for its semantics; CSS draws each row as
-         a card. -->
+         a card. Records carry no agent attribution in any view. -->
     <section id="board-section" class="hidden" role="tabpanel">
-      <h2>選考進捗</h2>
+      <h2 id="board-heading">選考進捗</h2>
+      <p id="board-lead" class="muted small section-lead"></p>
+      <p id="board-message" class="notice" role="status"></p>
       <table class="records">
         <thead>
           <tr><th>企業</th><th>役割</th><th>ステージ</th><th>次回日程</th><th>メモ</th><th></th></tr>
@@ -117,8 +157,9 @@
         <tbody id="records-body"></tbody>
       </table>
 
-      <div class="card form-card">
-        <h2 id="form-title">新規追加</h2>
+      <!-- Agents only: the seeker's board is read-only. -->
+      <div id="record-form-card" class="hidden card form-card">
+        <h2 id="form-title">進捗を追加</h2>
         <form id="record-form">
           <input type="hidden" id="record-id">
           <div class="field-grid">
@@ -157,13 +198,13 @@
             <button type="button" id="form-cancel" class="hidden btn btn-secondary">キャンセル</button>
           </div>
         </form>
-        <p id="board-message" class="notice" role="status"></p>
+        <p id="record-form-message" class="notice" role="status"></p>
       </div>
     </section>
   </main>
 
   <script src="supabase.js?v=1"></script>
   <script src="config.js?v=2"></script>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>
