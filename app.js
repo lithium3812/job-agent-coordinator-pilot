@@ -40,16 +40,22 @@ let nameFormMode = null;    // "join" | "name" | "rename"
 
 // Tentative holds (仮押さえ), table public.holds. Slots come from the
 // seeker's availability.json, holds from Supabase; they are merged at
-// render time. A hold is active while expires_at > now (48 h after
-// creation, set by the database); expiry is evaluated lazily here.
+// render time. status: held | confirmed | declined. A hold blocks a slot
+// when it is confirmed, or held and not yet expired (expires_at, 48 h after
+// creation, set by the database; evaluated lazily here). The seeker answers
+// held holds (rpc respond_to_hold); declined holds no longer block and are
+// listed separately for 7 days after the response.
 // Agents get their own holds with details and other agents' holds only as
 // anonymous busy blocks (rpc seeker_busy_blocks: date and times only).
 let availabilityRequest = 0; // ignore responses from superseded fetches
 let recordsRequest = 0;
 let availabilityData = null; // last availability.json payload
-let activeHolds = [];        // holds with details (agent: own; seeker: all)
+let activeHolds = [];        // held + confirmed holds with details (agent: own; seeker: all)
+let declinedHolds = [];      // declined in the last 7 days, same visibility
 let busyBlocks = [];         // agent view: other agents' holds, { date, start, end, busy: true }
 let holdFormSlot = null;     // { date, start, end } of the slot the open hold form belongs to
+let declineFormHold = null;  // hold the open decline form belongs to
+const DECLINED_DAYS = 7;
 
 // Errors: Postgres / PostgREST text never reaches the screen.
 function friendlyError(prefix, error) {
@@ -122,10 +128,11 @@ const tabRoute = (tab) => (view === "seeker" ? `#/me/${tab}` : `#/s/${currentSee
 
 function hideScreens() {
   for (const id of ["join-section", "list-section", "detail-head", "tab-nav",
-    "availability-section", "board-section", "hold-form-section"]) {
+    "availability-section", "board-section", "hold-form-section", "decline-form-section"]) {
     $(id).classList.add("hidden");
   }
   holdFormSlot = null;
+  declineFormHold = null;
 }
 
 async function route() {
@@ -258,11 +265,12 @@ async function showSeekerList(token) {
     return;
   }
   const ids = res.list.map((s) => s.id);
-  // Summaries: own active holds; latest and next date over the seeker's
-  // progress records (shared with every connected agent).
+  // Summaries: own held / confirmed / recently declined holds; latest and
+  // next date over the seeker's progress records (shared with every
+  // connected agent).
   const [holds, records] = await Promise.all([
-    supabaseClient.from("holds").select("seeker_id")
-      .eq("agent_id", currentUser.id).in("seeker_id", ids).gt("expires_at", new Date().toISOString()),
+    supabaseClient.from("holds").select("seeker_id, status")
+      .eq("agent_id", currentUser.id).in("seeker_id", ids).or(holdsVisibleFilter()),
     supabaseClient.from("progress_records").select("seeker_id, company, stage, next_date, updated_at")
       .in("seeker_id", ids).order("updated_at", { ascending: false }),
   ]);
@@ -272,14 +280,19 @@ async function showSeekerList(token) {
   }
   const today = todayJst();
   for (const s of res.list) {
-    const holdCount = (holds.data ?? []).filter((h) => h.seeker_id === s.id).length;
+    const mine = (holds.data ?? []).filter((h) => h.seeker_id === s.id);
+    const counts = {
+      held: mine.filter((h) => h.status === "held").length,
+      confirmed: mine.filter((h) => h.status === "confirmed").length,
+      declined: mine.filter((h) => h.status === "declined").length,
+    };
     const recs = (records.data ?? []).filter((r) => r.seeker_id === s.id);
     const next = recs.map((r) => r.next_date).filter((d) => d && String(d) >= today).sort()[0];
-    $("seeker-list").appendChild(seekerRow(s, holdCount, recs[0], next, !records.error));
+    $("seeker-list").appendChild(seekerRow(s, counts, recs[0], next, !records.error));
   }
 }
 
-function seekerRow(seeker, holdCount, latest, next, recordsLoaded) {
+function seekerRow(seeker, counts, latest, next, recordsLoaded) {
   const a = document.createElement("a");
   a.className = "seeker-row";
   a.href = `#/s/${seeker.id}/availability`;
@@ -290,11 +303,18 @@ function seekerRow(seeker, holdCount, latest, next, recordsLoaded) {
   name.className = "seeker-name";
   name.textContent = seekerLabel(seeker);
   head.appendChild(name);
-  if (holdCount > 0) {
-    const badge = document.createElement("span");
-    badge.className = "hold-badge";
-    badge.textContent = `仮押さえ中 ${holdCount}件`;
-    head.appendChild(badge);
+  const badges = [
+    ["held", "", "仮押さえ中"],
+    ["confirmed", " is-confirmed", "確定"],
+    ["declined", " is-declined", "お断り"],
+  ];
+  for (const [key, modifier, label] of badges) {
+    if (counts[key] > 0) {
+      const badge = document.createElement("span");
+      badge.className = "hold-badge" + modifier;
+      badge.textContent = `${label} ${counts[key]}件`;
+      head.appendChild(badge);
+    }
   }
   a.appendChild(head);
   if (recordsLoaded) {
@@ -330,6 +350,7 @@ function showDetail(tab) {
     lastDetailKey = key;
     availabilityData = null;
     activeHolds = [];
+    declinedHolds = [];
     busyBlocks = [];
     $("availability-days").innerHTML = "";
     $("records-body").innerHTML = "";
@@ -395,7 +416,8 @@ async function loadAvailability() {
   const holds = await holdsPromise;
   if (request !== availabilityRequest) return;
   availabilityData = data;
-  activeHolds = holds.holds;
+  activeHolds = holds.holds.filter((h) => h.status !== "declined");
+  declinedHolds = holds.holds.filter((h) => h.status === "declined");
   busyBlocks = holds.busy;
   renderAvailability();
   if (holds.error) {
@@ -410,9 +432,9 @@ async function fetchHolds(seekerId) {
   try {
     let q = supabaseClient
       .from("holds")
-      .select("id, seeker_id, agent_id, date, start_time, end_time, company, memo, expires_at")
+      .select("id, seeker_id, agent_id, date, start_time, end_time, company, memo, expires_at, status, responded_at, decline_reason")
       .eq("seeker_id", seekerId)
-      .gt("expires_at", new Date().toISOString());
+      .or(holdsVisibleFilter());
     if (isAgent) q = q.eq("agent_id", currentUser.id);
     q = q.order("date").order("start_time");
     const busyQ = isAgent
@@ -452,9 +474,24 @@ function normalizeBusy(b) {
   return { busy: true, date: String(b.date), start, end, key: `busy:${b.date}:${start}:${end}` };
 }
 
-// Busy blocks are already filtered to active ones by the database.
-function isActiveHold(h) {
-  return h.busy || new Date(h.expires_at).getTime() > Date.now();
+// Holds worth showing: held and unexpired, confirmed for today or later
+// (JST), declined within the last DECLINED_DAYS days.
+function holdsVisibleFilter() {
+  const now = new Date();
+  const weekAgo = new Date(now.getTime() - DECLINED_DAYS * 24 * 60 * 60 * 1000);
+  return [
+    `and(status.eq.held,expires_at.gt."${now.toISOString()}")`,
+    `and(status.eq.confirmed,date.gte.${todayJst()})`,
+    `and(status.eq.declined,responded_at.gt."${weekAgo.toISOString()}")`,
+  ].join(",");
+}
+
+// Does this item take the time? Busy blocks are already filtered by the
+// database; declined holds never block.
+function isBlocking(h) {
+  if (h.busy) return true;
+  if (h.status === "confirmed") return true;
+  return h.status === "held" && new Date(h.expires_at).getTime() > Date.now();
 }
 
 const itemKey = (h) => (h.busy ? h.key : h.id);
@@ -498,7 +535,7 @@ function renderAvailability() {
   $("availability-updated").textContent = "最終更新：" + formatGeneratedAt(data.generated_at);
   const container = $("availability-days");
   container.innerHTML = "";
-  const holds = activeHolds.filter(isActiveHold);
+  const holds = activeHolds.filter(isBlocking);
   const items = holds.concat(busyBlocks);
   const days = data.days.map((day) => ({
     date: String(day.date),
@@ -547,13 +584,31 @@ function renderAvailability() {
       row.className = "avail-row";
       const label = document.createElement("span");
       label.className = "avail-row-label";
-      label.textContent = "空き時間外の仮押さえ：";
+      label.textContent = "空き時間外の仮押さえ・確定：";
       row.appendChild(label);
       for (const hold of outside) row.appendChild(holdChip(hold));
       section.appendChild(row);
     }
     container.appendChild(section);
   }
+  renderDeclined(container);
+}
+
+// Declined holds: read-only list at the bottom, not drawn inside slots.
+function renderDeclined(container) {
+  if (declinedHolds.length === 0) return;
+  const section = document.createElement("section");
+  section.className = "avail-day declined-list";
+  const h = document.createElement("h3");
+  h.textContent = view === "seeker"
+    ? `お断りした仮押さえ（${DECLINED_DAYS}日間表示）`
+    : `お断りされた仮押さえ（${DECLINED_DAYS}日間表示）`;
+  section.appendChild(h);
+  const row = document.createElement("div");
+  row.className = "avail-row";
+  for (const hold of declinedHolds) row.appendChild(holdChip(hold));
+  section.appendChild(row);
+  container.appendChild(section);
 }
 
 // Free part of a slot. Agents can click it to open the hold form.
@@ -583,58 +638,123 @@ function busyChip(block) {
   return chip;
 }
 
+// Hold with details. held: amber, expiry; confirmed: green, confirmed at;
+// declined: grey, with the reason (read-only).
+// Seeker actions: held -> 確定する / お断りする; confirmed -> 解除.
+// Agent actions: own held -> 取消 (confirmed and declined: none).
 function holdChip(hold) {
+  const status = hold.status || "held";
   const chip = document.createElement("span");
-  chip.className = "hold-chip";
+  chip.className = "hold-chip" + (status === "held" ? "" : ` is-${status}`);
   chip.dataset.holdId = hold.id;
-  // Split into spans for layout only; the chip's textContent stays
-  // "仮押さえ中 HH:MM–HH:MM 企業（期限 M/D HH:MM）[ エージェント][ メモ：…][解除|取消]".
+  chip.dataset.status = status;
+  // Split into spans for layout only; the chip's textContent reads e.g.
+  // "仮押さえ中 HH:MM–HH:MM 企業（期限 M/D HH:MM）[ エージェント][ メモ：…][buttons]".
   const part = (className, text) => {
     const span = document.createElement("span");
     span.className = className;
     span.textContent = text;
     return span;
   };
-  chip.append(
-    part("hold-badge", "仮押さえ中"), " ",
-    part("hold-time", `${hold.start}–${hold.end}`), " ",
-    part("hold-company", hold.company),
-    part("hold-expiry", `（期限 ${formatJstShort(hold.expires_at)}）`),
-  );
+  const badge = { held: "仮押さえ中", confirmed: "確定", declined: "お断り" }[status] ?? "仮押さえ中";
+  const time = status === "declined"
+    ? `${formatDayHeading(hold.date)} ${hold.start}–${hold.end}`
+    : `${hold.start}–${hold.end}`;
+  chip.append(part("hold-badge", badge), " ", part("hold-time", time), " ", part("hold-company", hold.company));
+  if (status === "held") chip.append(part("hold-expiry", `（期限 ${formatJstShort(hold.expires_at)}）`));
+  else if (status === "confirmed") chip.append(part("hold-expiry", `（確定 ${formatJstShort(hold.responded_at)}）`));
   if (view === "seeker") chip.append(" ", part("hold-agent", agentLabel(hold.agent_id)));
-  if (hold.memo) {
-    const memo = document.createElement("span");
-    memo.className = "hold-memo";
-    memo.textContent = " メモ：" + hold.memo;
-    chip.appendChild(memo);
+  if (status === "declined") {
+    chip.append(part("hold-memo", " 理由：" + (hold.decline_reason || "（記載なし）")));
+  } else if (hold.memo) {
+    chip.append(part("hold-memo", " メモ：" + hold.memo));
   }
-  let verb = null;
-  if (view === "seeker") verb = "解除";
-  else if (view === "agent" && hold.agent_id === currentUser?.id) verb = "取消";
-  if (verb) {
+
+  const buttons = [];
+  const button = (text, className, onClick) => {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn btn-small";
-    btn.textContent = verb;
-    btn.addEventListener("click", () => deleteHold(hold, verb));
-    chip.appendChild(btn);
+    btn.className = "btn btn-small" + className;
+    btn.textContent = text;
+    btn.addEventListener("click", onClick);
+    buttons.push(btn);
+  };
+  if (view === "seeker" && status === "held") {
+    button("確定する", " btn-confirm", () => confirmHold(hold));
+    button("お断りする", "", () => openDeclineForm(hold));
+  } else if (view === "seeker" && status === "confirmed") {
+    button("解除", "", () => deleteHold(hold, "解除"));
+  } else if (view === "agent" && status === "held" && hold.agent_id === currentUser?.id) {
+    button("取消", "", () => deleteHold(hold, "取消"));
+  }
+  if (buttons.length > 0) {
+    const actions = document.createElement("span");
+    actions.className = "hold-actions";
+    actions.append(...buttons);
+    chip.appendChild(actions);
   }
   return chip;
 }
 
+const holdSummary = (hold) => `${formatDayHeading(hold.date)} ${hold.start}–${hold.end} ${hold.company}`;
+
+// Seeker: 解除 (confirmed holds only; the agent is emailed by the
+// database). Agent: 取消 (own held holds; no mail).
 async function deleteHold(hold, verb) {
-  const what = `${formatDayHeading(hold.date)} ${hold.start}–${hold.end} ${hold.company}`;
-  if (!window.confirm(`${what} の仮押さえを${verb}しますか？`)) return;
+  const question = hold.status === "confirmed"
+    ? `${holdSummary(hold)} の確定済みの仮押さえを解除しますか？エージェントにメールで通知されます。`
+    : `${holdSummary(hold)} の仮押さえを${verb}しますか？`;
+  if (!window.confirm(question)) return;
   // .select() returns the deleted rows, so a delete that RLS filtered out
   // (zero rows, no error) is reported instead of silently "succeeding".
   const { data, error } = await supabaseClient.from("holds").delete().eq("id", hold.id).select("id");
   let message;
   if (error) message = friendlyError(`${verb}できませんでした。`, error);
   else if (!data || data.length === 0) {
-    message = `${verb}できませんでした。すでに解除・取消されている可能性があります。最新の状態を表示しました。`;
+    message = `${verb}できませんでした。すでに解除・取消されているか、状態が変わった可能性があります。最新の状態を表示しました。`;
+  } else if (hold.status === "confirmed") {
+    message = "確定済みの仮押さえを解除しました。エージェントにメールでお知らせします。";
   } else message = `仮押さえを${verb}しました。`;
   await loadAvailability();
   $("availability-message").textContent = message;
+}
+
+// Seeker answers a held hold. Errors (expired, already answered, ...) get
+// one fixed message; the database text is never shown.
+async function respondToHold(hold, decision, reason) {
+  const { error } = await supabaseClient.rpc("respond_to_hold", {
+    p_hold_id: hold.id,
+    p_decision: decision,
+    p_reason: reason ?? null,
+  });
+  if (error) console.error("respond_to_hold", error);
+  return !error;
+}
+
+const RESPOND_FAILED = "回答できませんでした。期限切れか、すでに回答済みの可能性があります。最新の状態を表示しました。";
+
+async function confirmHold(hold) {
+  if (!window.confirm(`${holdSummary(hold)} の仮押さえを確定しますか？エージェントにメールで通知されます。`)) return;
+  const ok = await respondToHold(hold, "confirmed");
+  await loadAvailability();
+  $("availability-message").textContent = ok
+    ? "仮押さえを確定しました。エージェントにメールでお知らせします。Googleカレンダーへの登録はご自身で行ってください。"
+    : RESPOND_FAILED;
+}
+
+function openDeclineForm(hold) {
+  declineFormHold = hold;
+  $("decline-form").reset();
+  $("decline-form-error").textContent = "";
+  $("decline-form-hold").textContent = holdSummary(hold);
+  $("decline-form-section").classList.remove("hidden");
+  $("decline-reason").focus();
+}
+
+function closeDeclineForm() {
+  declineFormHold = null;
+  $("decline-form-section").classList.add("hidden");
+  $("decline-form-error").textContent = "";
 }
 
 function openHoldForm(date, slot, seg) {
@@ -675,7 +795,7 @@ function validateHold(slot, start, end, company) {
     return `空き時間（${slot.start}–${slot.end}）の範囲内で指定してください。`;
   }
   const clash = activeHolds.concat(busyBlocks).find((h) =>
-    isActiveHold(h) && h.date === slot.date && toMinutes(h.start) < e && s < toMinutes(h.end));
+    isBlocking(h) && h.date === slot.date && toMinutes(h.start) < e && s < toMinutes(h.end));
   if (clash?.busy) return `ほかの予定（${clash.start}–${clash.end}）と重なっています。`;
   if (clash) return `既存の仮押さえ（${clash.start}–${clash.end} ${clash.company}）と重なっています。`;
   return null;
@@ -847,6 +967,30 @@ $("list-reload").addEventListener("click", () => route());
 $("form-cancel").addEventListener("click", resetForm);
 
 $("hold-cancel").addEventListener("click", closeHoldForm);
+$("decline-cancel").addEventListener("click", closeDeclineForm);
+
+// The reason is optional; the database trims it, collapses control
+// characters and limits it to 200 characters.
+$("decline-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const hold = declineFormHold;
+  if (!hold) return;
+  const reason = $("decline-reason").value.replace(/\s+/g, " ").trim();
+  if (reason.length > 200) {
+    $("decline-form-error").textContent = "理由は200字以内で入力してください。";
+    return;
+  }
+  if (view !== "seeker") {
+    closeDeclineForm();
+    return;
+  }
+  const ok = await respondToHold(hold, "declined", reason || null);
+  closeDeclineForm();
+  await loadAvailability();
+  $("availability-message").textContent = ok
+    ? "仮押さえをお断りしました。エージェントにメールでお知らせします。"
+    : RESPOND_FAILED;
+});
 
 $("hold-start").addEventListener("change", () => {
   if (!holdFormSlot) return;

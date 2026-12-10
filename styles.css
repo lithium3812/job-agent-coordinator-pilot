@@ -19,6 +19,12 @@
   --hold-bg: #fff6e5;
   --hold-border: #e8a33d;
   --hold-text: #7a4a00;
+  --confirmed-bg: #e9f6ee;
+  --confirmed-border: #1e7d3a;
+  --confirmed-text: #145a2a;
+  --declined-bg: #f3f4f6;
+  --declined-border: #9aa3af;
+  --declined-text: #4b5563;
   --error: #c62828;
   --error-bg: #fdecec;
   --success: #1e7d3a;
@@ -573,6 +579,11 @@ body:has(#login-section:not(.hidden)) .appbar {
   border: 1px solid var(--hold-border);
 }
 
+.legend-confirmed {
+  background: var(--confirmed-bg);
+  border: 1px solid var(--confirmed-border);
+}
+
 .legend-busy {
   background: #eceef1;
   border: 1px dashed #9aa3af;
@@ -726,8 +737,14 @@ button.avail-slot:hover {
   color: var(--text);
 }
 
-.hold-chip .btn-small {
+.hold-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
   margin-left: auto;
+}
+
+.hold-chip .btn-small {
   background: var(--surface);
   border-color: var(--hold-border);
   color: var(--hold-text);
@@ -735,6 +752,63 @@ button.avail-slot:hover {
 
 .hold-chip .btn-small:hover {
   background: #fdebc8;
+}
+
+.hold-chip .btn-small.btn-confirm {
+  background: var(--confirmed-border);
+  border-color: var(--confirmed-border);
+  color: #fff;
+}
+
+.hold-chip .btn-small.btn-confirm:hover {
+  background: var(--confirmed-text);
+}
+
+/* Confirmed hold: green. Declined hold: grey, solid border (busy blocks
+   use a dashed one). */
+.hold-chip.is-confirmed {
+  border-color: #b5dfc3;
+  border-left-color: var(--confirmed-border);
+  background: var(--confirmed-bg);
+  color: var(--confirmed-text);
+}
+
+.hold-chip.is-confirmed .btn-small {
+  border-color: var(--confirmed-border);
+  color: var(--confirmed-text);
+}
+
+.hold-chip.is-confirmed .btn-small:hover {
+  background: #d6efdf;
+}
+
+.hold-chip.is-declined {
+  border-color: #d5d9df;
+  border-left-color: var(--declined-border);
+  background: var(--declined-bg);
+  color: var(--declined-text);
+}
+
+.hold-badge.is-confirmed,
+.hold-chip.is-confirmed .hold-badge {
+  background: #bfe5cc;
+  color: var(--confirmed-text);
+}
+
+.hold-badge.is-declined,
+.hold-chip.is-declined .hold-badge {
+  background: #e1e4e8;
+  color: var(--declined-text);
+}
+
+.declined-list h3 {
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+.decline-summary {
+  margin-bottom: var(--s3);
+  font-weight: 600;
 }
 
 /* Hold form: bottom sheet on phones, centred dialog on wider screens.

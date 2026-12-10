@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>空き時間共有（パイロット）</title>
-  <link rel="stylesheet" href="styles.css?v=2">
+  <link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
   <!-- App bar (signed-in screens only; hidden by CSS while the login card
@@ -101,6 +101,7 @@
       <p class="muted small section-lead">平日 10:00–20:00 の範囲で、予定の前後30分を除いた空き時間です。</p>
       <p id="availability-legend" class="hidden legend small">
         <span class="legend-item"><span class="legend-swatch legend-hold"></span>仮押さえ中＝あなたの仮押さえ</span>
+        <span class="legend-item"><span class="legend-swatch legend-confirmed"></span>確定＝確定した仮押さえ</span>
         <span class="legend-item"><span class="legend-swatch legend-busy"></span>予定あり＝ほかの予定（内容は表示されません）</span>
       </p>
       <p id="availability-message" class="notice" role="status"></p>
@@ -139,6 +140,25 @@
           <div class="actions">
             <button type="submit" class="btn btn-primary">仮押さえする</button>
             <button type="button" id="hold-cancel" class="btn btn-secondary">閉じる</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Decline form: seekers only, opened from お断りする on a held hold.
+           Same sheet pattern as the hold form. The reason is optional. -->
+      <section id="decline-form-section" class="hidden sheet">
+        <h3>仮押さえをお断りする</h3>
+        <p id="decline-form-hold" class="decline-summary"></p>
+        <form id="decline-form" class="stack" novalidate>
+          <div class="field">
+            <label for="decline-reason">お断りの理由（任意・200字まで）</label>
+            <input id="decline-reason" maxlength="200" placeholder="例：別の予定が入ったため">
+          </div>
+          <p class="help">理由は任意ですが、短く書いておくとエージェントが次の日程を調整しやすくなります。エージェントにはメールで、理由とともにお知らせします。</p>
+          <p id="decline-form-error" class="notice notice-error" role="alert"></p>
+          <div class="actions">
+            <button type="submit" class="btn btn-primary">お断りする</button>
+            <button type="button" id="decline-cancel" class="btn btn-secondary">閉じる</button>
           </div>
         </form>
       </section>
@@ -205,6 +225,6 @@
 
   <script src="supabase.js?v=1"></script>
   <script src="config.js?v=2"></script>
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
