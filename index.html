@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>空き時間共有（パイロット）</title>
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
   <!-- App bar (signed-in screens only; hidden by CSS while the login card
@@ -172,7 +172,7 @@
       <p id="board-message" class="notice" role="status"></p>
       <table class="records">
         <thead>
-          <tr><th>企業</th><th>役割</th><th>ステージ</th><th>次回日程</th><th>メモ</th><th></th></tr>
+          <tr><th>企業</th><th>役割</th><th>ステージ・状況</th><th>メモ</th><th></th></tr>
         </thead>
         <tbody id="records-body"></tbody>
       </table>
@@ -204,9 +204,22 @@
                 <option>辞退</option>
               </select>
             </div>
-            <div class="field">
-              <label for="record-next-date">次回日程</label>
-              <input id="record-next-date" type="date">
+            <!-- Status: hidden for terminal stages (内定 / 見送り / 辞退).
+                 No default: a new record needs a deliberate choice. -->
+            <fieldset id="record-status-field" class="field radio-field">
+              <legend>状況</legend>
+              <div class="radio-group">
+                <label><input type="radio" name="record-status" value="unscheduled"><span>日程調整中</span></label>
+                <label><input type="radio" name="record-status" value="scheduled"><span>予定あり</span></label>
+                <label><input type="radio" name="record-status" value="awaiting_result"><span>結果待ち</span></label>
+              </div>
+            </fieldset>
+            <!-- Shown only while 予定あり is selected. Asia/Tokyo wall clock. -->
+            <div id="record-next-at-field" class="hidden field">
+              <label for="record-next-at">日時</label>
+              <input id="record-next-at" type="datetime-local" step="300">
+              <p id="record-next-at-hint" class="hidden help help-warn">時刻が未設定です。</p>
+              <p class="help">日時は、この求職者とつながっているエージェント全員に表示されます。</p>
             </div>
             <div class="field field-wide">
               <label for="record-memo">メモ</label>
@@ -225,6 +238,6 @@
 
   <script src="supabase.js?v=1"></script>
   <script src="config.js?v=2"></script>
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>

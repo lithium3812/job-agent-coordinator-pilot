@@ -265,20 +265,20 @@ async function showSeekerList(token) {
     return;
   }
   const ids = res.list.map((s) => s.id);
-  // Summaries: own held / confirmed / recently declined holds; latest and
-  // next date over the seeker's progress records (shared with every
-  // connected agent).
+  // Summaries: own held / confirmed / recently declined holds; latest record
+  // and the nearest upcoming 予定あり over the seeker's progress records
+  // (shared with every connected agent).
   const [holds, records] = await Promise.all([
     supabaseClient.from("holds").select("seeker_id, status")
       .eq("agent_id", currentUser.id).in("seeker_id", ids).or(holdsVisibleFilter()),
-    supabaseClient.from("progress_records").select("seeker_id, company, stage, next_date, updated_at")
+    supabaseClient.from("progress_records").select("seeker_id, company, stage, status, next_at, updated_at")
       .in("seeker_id", ids).order("updated_at", { ascending: false }),
   ]);
   if (token !== routeToken) return;
   if (holds.error || records.error) {
     $("list-message").textContent = friendlyError("一部の情報を読み込めませんでした。", holds.error || records.error);
   }
-  const today = todayJst();
+  const now = Date.now();
   for (const s of res.list) {
     const mine = (holds.data ?? []).filter((h) => h.seeker_id === s.id);
     const counts = {
@@ -287,12 +287,15 @@ async function showSeekerList(token) {
       declined: mine.filter((h) => h.status === "declined").length,
     };
     const recs = (records.data ?? []).filter((r) => r.seeker_id === s.id);
-    const next = recs.map((r) => r.next_date).filter((d) => d && String(d) >= today).sort()[0];
-    $("seeker-list").appendChild(seekerRow(s, counts, recs[0], next, !records.error));
+    const next = recs
+      .map((r) => ({ r, at: scheduledAt(r, now) }))
+      .filter((x) => x.at && !x.at.past)
+      .sort((a, b) => a.at.date.getTime() - b.at.date.getTime())[0]?.r;
+    $("seeker-list").appendChild(seekerRow(s, counts, recs[0], next, !records.error, now));
   }
 }
 
-function seekerRow(seeker, counts, latest, next, recordsLoaded) {
+function seekerRow(seeker, counts, latest, next, recordsLoaded, now) {
   const a = document.createElement("a");
   a.className = "seeker-row";
   a.href = `#/s/${seeker.id}/availability`;
@@ -321,12 +324,9 @@ function seekerRow(seeker, counts, latest, next, recordsLoaded) {
     const line = document.createElement("div");
     line.className = "seeker-row-line";
     if (latest) {
-      line.append("最新の進捗：" + latest.company + " ");
-      const stage = document.createElement("span");
-      stage.className = "badge";
-      stage.dataset.stage = latest.stage;
-      stage.textContent = latest.stage;
-      line.appendChild(stage);
+      line.append("最新の進捗：" + latest.company + " ", stageBadge(latest.stage));
+      const status = statusSpan(latest, now);
+      if (status) line.append(" ", status);
     } else {
       line.textContent = "進捗の記録はまだありません";
     }
@@ -334,7 +334,7 @@ function seekerRow(seeker, counts, latest, next, recordsLoaded) {
     if (next) {
       const n = document.createElement("div");
       n.className = "seeker-row-line muted";
-      n.textContent = "次回：" + formatDayHeading(next);
+      n.textContent = `次回：${next.company} ${next.stage} ${recordStatusText(next, now).text}`;
       a.appendChild(n);
     }
   }
@@ -836,6 +836,76 @@ function todayJst() {
 
 // ------------------------------------------------------------------- board
 
+// Progress status (status / next_at, see schema.sql "Progress status").
+// Terminal stages carry neither; every other stage has a status, and
+// next_at is set exactly when the status is scheduled. Stored as codes,
+// labelled here.
+const TERMINAL_STAGES = new Set(["内定", "見送り", "辞退"]);
+const STATUS_LABELS = { unscheduled: "日程調整中", scheduled: "予定あり", awaiting_result: "結果待ち" };
+const STATUS_VALUES = Object.keys(STATUS_LABELS);
+
+// JST calendar / clock parts of a Date, as zero-padded strings.
+function jstParts(date) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(date).map((p) => [p.type, p.value]),
+  );
+  return { year: parts.year, month: parts.month, day: parts.day, hour: parts.hour, minute: parts.minute };
+}
+
+// A scheduled record's datetime, or null. A JST time of exactly 00:00 is
+// the "time unknown" marker (bare dates from the 2026-12-10 backfill; the form
+// rejects 00:00): it counts as past only once that JST day has ended.
+// Otherwise the record is past from its start time.
+function scheduledAt(r, now = Date.now()) {
+  if (!r || TERMINAL_STAGES.has(r.stage) || r.status !== "scheduled" || !r.next_at) return null;
+  const date = new Date(r.next_at);
+  if (Number.isNaN(date.getTime())) return null;
+  const p = jstParts(date);
+  const marker = p.hour === "00" && p.minute === "00";
+  const endsAt = marker ? date.getTime() + 24 * 60 * 60 * 1000 : date.getTime();
+  return { date, parts: p, marker, past: endsAt <= now };
+}
+
+// The status text shown next to the stage badge, everywhere a record is
+// shown. state drives the styling (data-state); null means show nothing.
+function recordStatusText(r, now = Date.now()) {
+  const none = { text: "", state: null };
+  if (!r || TERMINAL_STAGES.has(r.stage)) return none;
+  if (r.status === "unscheduled") return { text: STATUS_LABELS.unscheduled, state: "unscheduled" };
+  if (r.status === "awaiting_result") return { text: STATUS_LABELS.awaiting_result, state: "awaiting" };
+  const at = scheduledAt(r, now);
+  if (!at) return none;
+  const { parts: p, marker } = at;
+  const time = `${p.hour}:${p.minute}`;
+  if (at.past) {
+    const md = `${Number(p.month)}/${Number(p.day)}`;
+    return { text: marker ? `${md} 終了・結果待ち` : `${md} ${time} 終了・結果待ち`, state: "finished" };
+  }
+  const day = formatDayHeading(`${p.year}-${p.month}-${p.day}`);
+  return { text: marker ? day : `${day}${time}〜`, state: "scheduled" };
+}
+
+function stageBadge(stage) {
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.dataset.stage = stage;
+  badge.textContent = stage;
+  return badge;
+}
+
+function statusSpan(r, now) {
+  const { text, state } = recordStatusText(r, now);
+  if (!text) return null;
+  const span = document.createElement("span");
+  span.className = "rec-status";
+  span.dataset.state = state;
+  span.textContent = text;
+  return span;
+}
+
 // All of the seeker's records, for the seeker and for every connected
 // agent. No attribution: updated_by is not even selected.
 async function loadRecords() {
@@ -843,7 +913,7 @@ async function loadRecords() {
   const isAgent = view === "agent";
   const { data, error } = await supabaseClient
     .from("progress_records")
-    .select("id, company, role, stage, next_date, memo, updated_at")
+    .select("id, company, role, stage, status, next_at, memo, updated_at")
     .eq("seeker_id", currentSeeker.id)
     .order("updated_at", { ascending: false });
   if (request !== recordsRequest) return;
@@ -858,7 +928,7 @@ async function loadRecords() {
     const tr = document.createElement("tr");
     tr.className = "empty-row";
     const td = document.createElement("td");
-    td.colSpan = 6;
+    td.colSpan = 5;
     td.textContent = isAgent
       ? "まだ記録がありません。下のフォームから追加できます。"
       : "エージェントが記録すると、ここに表示されます。";
@@ -866,18 +936,18 @@ async function loadRecords() {
     body.appendChild(tr);
   }
   // Each row is drawn as a card by styles.css; the classes only place cells.
-  const cellClass = { company: "rec-company", role: "rec-role", stage: "rec-stage", next_date: "rec-next", memo: "rec-memo" };
+  // The stage cell holds the badge and the status text together.
+  const now = Date.now();
+  const cellClass = { company: "rec-company", role: "rec-role", stage: "rec-stage", memo: "rec-memo" };
   for (const r of data) {
     const tr = document.createElement("tr");
-    for (const key of ["company", "role", "stage", "next_date", "memo"]) {
+    for (const key of ["company", "role", "stage", "memo"]) {
       const td = document.createElement("td");
       td.className = cellClass[key];
       if (key === "stage" && r.stage) {
-        const badge = document.createElement("span");
-        badge.className = "badge";
-        badge.dataset.stage = r.stage;
-        badge.textContent = r.stage;
-        td.appendChild(badge);
+        td.appendChild(stageBadge(r.stage));
+        const status = statusSpan(r, now);
+        if (status) td.append(" ", status);
       } else {
         td.textContent = r[key] ?? "";
       }
@@ -898,12 +968,60 @@ async function loadRecords() {
   }
 }
 
+const checkedStatus = () => document.querySelector('input[name="record-status"]:checked')?.value ?? null;
+
+function setStatus(value) {
+  for (const input of document.querySelectorAll('input[name="record-status"]')) {
+    input.checked = input.value === value;
+  }
+}
+
+// Stored next_at -> "YYYY-MM-DDTHH:MM" (JST wall clock) for datetime-local.
+function toJstLocalInput(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const p = jstParts(date);
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
+// Field visibility follows the stage and the status. Hidden fields are
+// cleared, so the payload never carries a value the user cannot see.
+function syncRecordForm() {
+  const terminal = TERMINAL_STAGES.has($("record-stage").value);
+  $("record-status-field").classList.toggle("hidden", terminal);
+  if (terminal) setStatus(null);
+  const scheduled = !terminal && checkedStatus() === "scheduled";
+  $("record-next-at-field").classList.toggle("hidden", !scheduled);
+  if (!scheduled) {
+    $("record-next-at").value = "";
+    $("record-next-at-hint").classList.add("hidden");
+  }
+}
+
+// Client checks; the database CHECKs enforce the same rules (23514).
+// Past datetimes are allowed (editing an old record's memo must work).
+function validateRecord(stage, status, nextAt) {
+  if (TERMINAL_STAGES.has(stage)) return null;
+  if (!STATUS_VALUES.includes(status)) return "状況を選んでください。";
+  if (status !== "scheduled") return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(nextAt)) return "日時を入力してください。";
+  if (nextAt.slice(11) === "00:00") return "時刻を入力してください。";
+  return null;
+}
+
 function fillForm(r) {
   $("record-id").value = r.id;
   $("record-company").value = r.company;
   $("record-role").value = r.role ?? "";
   $("record-stage").value = r.stage;
-  $("record-next-date").value = r.next_date ?? "";
+  setStatus(TERMINAL_STAGES.has(r.stage) ? null : r.status);
+  syncRecordForm();
+  if (checkedStatus() === "scheduled" && r.next_at) {
+    const local = toJstLocalInput(r.next_at);
+    $("record-next-at").value = local;
+    // 00:00 marker (date without a time): saving needs a real time.
+    $("record-next-at-hint").classList.toggle("hidden", local.slice(11) !== "00:00");
+  }
   $("record-memo").value = r.memo ?? "";
   $("form-title").textContent = "編集";
   $("form-cancel").classList.remove("hidden");
@@ -915,6 +1033,7 @@ function resetForm() {
   $("record-id").value = "";
   $("form-title").textContent = currentSeeker ? `${seekerLabel(currentSeeker)}の進捗を追加` : "進捗を追加";
   $("form-cancel").classList.add("hidden");
+  syncRecordForm();
 }
 
 // ------------------------------------------------------------------ events
@@ -965,6 +1084,17 @@ $("my-name-edit").addEventListener("click", () => {
 $("list-reload").addEventListener("click", () => route());
 
 $("form-cancel").addEventListener("click", resetForm);
+
+// Changing the stage of an existing record clears its status and datetime:
+// they described the previous stage and must be chosen again.
+$("record-stage").addEventListener("change", () => {
+  if ($("record-id").value) setStatus(null);
+  syncRecordForm();
+});
+for (const input of document.querySelectorAll('input[name="record-status"]')) {
+  input.addEventListener("change", syncRecordForm);
+}
+$("record-next-at").addEventListener("input", () => $("record-next-at-hint").classList.add("hidden"));
 
 $("hold-cancel").addEventListener("click", closeHoldForm);
 $("decline-cancel").addEventListener("click", closeDeclineForm);
@@ -1050,11 +1180,21 @@ $("record-form").addEventListener("submit", async (e) => {
     location.hash = "#/";
     return;
   }
+  const stage = $("record-stage").value;
+  const status = TERMINAL_STAGES.has(stage) ? null : checkedStatus();
+  const nextAt = $("record-next-at").value.slice(0, 16);
+  const invalid = validateRecord(stage, status, nextAt);
+  if (invalid) {
+    $("record-form-message").textContent = invalid;
+    return;
+  }
   const payload = {
     company: $("record-company").value,
     role: $("record-role").value || null,
-    stage: $("record-stage").value,
-    next_date: $("record-next-date").value || null,
+    stage,
+    status,
+    // Asia/Tokyo wall clock with an explicit offset, never browser-local.
+    next_at: status === "scheduled" ? `${nextAt}:00+09:00` : null,
     memo: $("record-memo").value || null,
     updated_by: currentUser.id, // required by RLS; never displayed
   };

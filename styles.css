@@ -867,7 +867,7 @@ button.avail-slot:hover {
   grid-template-areas:
     "company stage"
     "role    role"
-    "next    next"
+    "status  status"
     "memo    memo"
     "actions actions";
   column-gap: var(--s3);
@@ -893,29 +893,56 @@ button.avail-slot:hover {
   font-size: 1.02rem;
 }
 
+/* Stage cell: badge + status text. On phones the cell's children are
+   placed directly in the card grid, so a long status (「… 終了・結果待ち」)
+   gets its own line instead of squeezing the company name. */
 .rec-stage {
+  display: contents !important;
+}
+
+.rec-stage .badge {
   grid-area: stage;
   align-self: start;
+}
+
+.rec-status {
+  font-size: 0.9rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.records .rec-status {
+  grid-area: status;
+  margin-top: var(--s2);
+}
+
+.rec-status[data-state="finished"],
+.rec-status[data-state="awaiting"] {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* 日程調整中: the agent has to act. */
+.rec-status[data-state="unscheduled"] {
+  color: var(--hold-text);
+}
+
+.records .rec-status[data-state="unscheduled"],
+.seeker-row-line .rec-status[data-state="unscheduled"] {
+  padding: 0 var(--s2);
+  border-left: 3px solid var(--hold-border);
+  background: var(--hold-bg);
+  border-radius: 4px;
+}
+
+.records .rec-status[data-state="unscheduled"] {
+  justify-self: start;
 }
 
 .rec-role {
   grid-area: role;
   color: var(--muted);
   font-size: 0.9rem;
-}
-
-.rec-next {
-  grid-area: next;
-  margin-top: var(--s2);
-  font-size: 0.9rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.rec-next::before {
-  content: "次回日程";
-  margin-right: var(--s2);
-  color: var(--muted);
-  font-size: 0.8rem;
 }
 
 .records .rec-memo {
@@ -976,6 +1003,76 @@ button.avail-slot:hover {
 
 .form-actions {
   margin-top: var(--s4);
+}
+
+/* Status radios: segmented-control look, native inputs kept for
+   keyboard and screen readers. */
+.radio-field {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.radio-field legend {
+  margin-bottom: var(--s1);
+  padding: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.radio-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--s1);
+  padding: var(--s1);
+  border-radius: var(--radius-control);
+  background: #e6e9ee;
+}
+
+.radio-group label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 var(--s1);
+  border-radius: 6px;
+  color: #4a5563;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+
+.radio-group input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+.radio-group label:has(input:checked) {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow), 0 0 0 1px var(--border);
+}
+
+.radio-group label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.help-warn {
+  margin-top: var(--s1);
+  color: var(--hold-text);
+}
+
+#record-next-at-field .help {
+  margin-top: var(--s1);
 }
 
 /* ------------------------------------------------------- wider screens */
@@ -1043,5 +1140,26 @@ button.avail-slot:hover {
 
   .records tr {
     padding: var(--s4) var(--s5);
+    grid-template-areas:
+      "company stage"
+      "role    role"
+      "memo    memo"
+      "actions actions";
+  }
+
+  /* Room enough: badge and status side by side, 「[二次面接] 12/15（月）14:00〜」. */
+  .records .rec-stage {
+    display: flex !important;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s1) var(--s2);
+    grid-area: stage;
+    align-self: start;
+  }
+
+  .records .rec-status {
+    grid-area: auto;
+    margin-top: 0;
   }
 }
