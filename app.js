@@ -907,7 +907,7 @@ function statusSpan(r, now) {
 }
 
 // All of the seeker's records, for the seeker and for every connected
-// agent. No attribution: updated_by is not even selected.
+// agent. No attribution: updated_by is not selectable through the API.
 async function loadRecords() {
   const request = ++recordsRequest;
   const isAgent = view === "agent";
@@ -1196,7 +1196,7 @@ $("record-form").addEventListener("submit", async (e) => {
     // Asia/Tokyo wall clock with an explicit offset, never browser-local.
     next_at: status === "scheduled" ? `${nextAt}:00+09:00` : null,
     memo: $("record-memo").value || null,
-    updated_by: currentUser.id, // required by RLS; never displayed
+    // updated_by is set by the database (trigger), never by the client.
   };
   const id = $("record-id").value;
   let message = "保存しました。";
