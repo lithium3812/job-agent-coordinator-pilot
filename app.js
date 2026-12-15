@@ -57,6 +57,31 @@ let holdFormSlot = null;     // { date, start, end } of the slot the open hold f
 let declineFormHold = null;  // hold the open decline form belongs to
 const DECLINED_DAYS = 7;
 
+// Double-submit guard: one run per key at a time. While an action runs its
+// buttons are disabled (and, with a label, the first one shows it); they are
+// restored afterwards. A second click or Enter during the request is ignored,
+// so a record or hold is never created twice and the second request never
+// produces a misleading error.
+const runningActions = new Set();
+async function guarded(key, buttons, action, label = null) {
+  if (runningActions.has(key)) return;
+  runningActions.add(key);
+  const saved = buttons.filter(Boolean).map((b) => ({ b, disabled: b.disabled, text: b.textContent }));
+  for (const { b } of saved) b.disabled = true;
+  if (label && saved[0]) saved[0].b.textContent = label;
+  try {
+    await action();
+  } finally {
+    runningActions.delete(key);
+    for (const { b, disabled, text } of saved) {
+      b.disabled = disabled;
+      b.textContent = text;
+    }
+  }
+}
+const SENDING = "送信中…";
+const submitButton = (form) => form.querySelector('button[type="submit"]');
+
 // Errors: Postgres / PostgREST text never reaches the screen.
 function friendlyError(prefix, error) {
   if (error) console.error(prefix, error);
@@ -127,12 +152,15 @@ const defaultRoute = () => (own.seeker ? "#/me/availability" : "#/");
 const tabRoute = (tab) => (view === "seeker" ? `#/me/${tab}` : `#/s/${currentSeeker.id}/${tab}`);
 
 function hideScreens() {
+  closeHoldForm();
+  closeDeclineForm();
+  closeDocs();
+  $("docs-button").classList.add("hidden");
+  $("seeker-docs-button").classList.add("hidden");
   for (const id of ["join-section", "list-section", "detail-head", "tab-nav",
-    "availability-section", "board-section", "hold-form-section", "decline-form-section"]) {
+    "availability-section", "board-section"]) {
     $(id).classList.add("hidden");
   }
-  holdFormSlot = null;
-  declineFormHold = null;
 }
 
 async function route() {
@@ -369,6 +397,10 @@ function showDetail(tab) {
     ? `記録した進捗は、${label}と、${label}とつながっているエージェント全員に共有されます。`
     : "エージェントが記録した進捗です（閲覧のみ）。";
   $("record-form-card").classList.toggle("hidden", !isAgent);
+  // 履歴書類: in the app bar on the seeker's own screen, next to the
+  // seeker's name on an agent's screen.
+  $("docs-button").classList.toggle("hidden", isAgent || !currentSeeker.availability_url);
+  $("seeker-docs-button").classList.toggle("hidden", !isAgent || !currentSeeker.availability_url);
 
   $("tab-nav").classList.remove("hidden");
   for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
@@ -378,6 +410,77 @@ function showDetail(tab) {
   $("board-section").classList.toggle("hidden", tab !== "board");
   if (tab === "availability") loadAvailability();
   else loadRecords();
+}
+
+// --------------------------------------------------------------- documents
+
+// The seeker's PDFs, at fixed names next to the seeker's availability.json.
+// Pilot: one seeker whose files the seeker uploads by hand; the product
+// version needs per-seeker document management.
+const DOCUMENTS = [
+  { file: "resume.pdf", label: "履歴書（PDF）" },
+  { file: "cv.pdf", label: "職務経歴書（PDF）" },
+];
+let docsRequest = 0;
+
+// Resolved against the page too, so a relative availability_url works as it
+// does for fetch().
+function documentUrl(seeker, file) {
+  try {
+    return new URL(file, new URL(seeker.availability_url, window.location.href)).href;
+  } catch {
+    return null;
+  }
+}
+
+// The query string gets past the GitHub Pages CDN cache (max-age=600), as for
+// availability.json; the same URL is used for the check and the download.
+const bustCache = (url) => url + (url.includes("?") ? "&" : "?") + "t=" + Date.now();
+
+// "found" / "missing" (404) / "error" (anything else: offline, 5xx).
+async function documentStatus(url) {
+  try {
+    const res = await fetch(url, { method: "HEAD", cache: "no-store" });
+    if (res.ok) return "found";
+    if (res.status === 404) return "missing";
+    console.error("document check failed", url, res.status);
+    return "error";
+  } catch (err) {
+    console.error("document check failed", url, err);
+    return "error";
+  }
+}
+
+async function openDocs() {
+  if ($("docs-dialog").open || !currentSeeker?.availability_url) return;
+  const request = ++docsRequest;
+  const seeker = currentSeeker;
+  $("docs-title").textContent = view === "agent" ? `${seekerLabel(seeker)}の履歴書類` : "あなたの履歴書類";
+  $("docs-list").innerHTML = "";
+  $("docs-message").textContent = "読み込み中…";
+  $("docs-dialog").showModal();
+  const docs = DOCUMENTS
+    .map((d) => ({ ...d, url: documentUrl(seeker, d.file) }))
+    .filter((d) => d.url)
+    .map((d) => ({ ...d, url: bustCache(d.url) }));
+  const statuses = await Promise.all(docs.map((d) => documentStatus(d.url)));
+  if (request !== docsRequest || !$("docs-dialog").open) return;
+  const available = docs.filter((_, i) => statuses[i] === "found");
+  $("docs-message").textContent =
+    statuses.includes("error") ? "履歴書類を読み込めませんでした。時間をおいて再度お試しください。" :
+    available.length ? "" : "履歴書類はまだ登録されていません。";
+  for (const d of available) {
+    const a = document.createElement("a");
+    a.className = "btn btn-secondary btn-block";
+    a.href = d.url;
+    a.download = d.file;
+    a.textContent = d.label;
+    $("docs-list").appendChild(a);
+  }
+}
+
+function closeDocs() {
+  $("docs-dialog").close();
 }
 
 // ------------------------------------------------------------ availability
@@ -523,6 +626,26 @@ function splitSlot(slot, dayHolds) {
   return segments;
 }
 
+// Does the item lie wholly within the day's free slots (possibly across
+// adjacent slots)?
+function withinSlots(item, slots) {
+  const start = toMinutes(item.start);
+  const end = toMinutes(item.end);
+  let covered = 0;
+  for (const slot of slots) {
+    covered += Math.max(0, Math.min(end, toMinutes(slot.end)) - Math.max(start, toMinutes(slot.start)));
+  }
+  return covered >= end - start;
+}
+
+// Marks a hold or busy block that is only partly inside the free time.
+function partialLabel() {
+  const label = document.createElement("span");
+  label.className = "partial-label";
+  label.textContent = "一部が空き時間外";
+  return label;
+}
+
 function formatDayHeading(date) {
   const [y, m, d] = String(date).split("-").map(Number);
   const weekday = WEEKDAYS_JA[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
@@ -562,19 +685,28 @@ function renderAvailability() {
       none.textContent = "空きがありません";
       section.appendChild(none);
     }
+    // Each hold or busy block is drawn once. One that lies wholly within the
+    // free slots is drawn in its slot as before; one that only partly
+    // overlaps them (e.g. the calendar changed after it was placed, or it
+    // spans two slots) is drawn in the first slot it touches and marked
+    // 一部が空き時間外, with its full time. The free segments around it are
+    // still cut by every slot it touches.
     const shown = new Set();
     for (const slot of day.slots) {
       const row = document.createElement("div");
       row.className = "avail-row";
       for (const seg of splitSlot(slot, dayItems)) {
         if (seg.hold) {
-          shown.add(itemKey(seg.hold));
-          row.appendChild(seg.hold.busy ? busyChip(seg.hold) : holdChip(seg.hold));
+          const key = itemKey(seg.hold);
+          if (shown.has(key)) continue; // already drawn in an earlier slot
+          shown.add(key);
+          const partial = !withinSlots(seg.hold, day.slots);
+          row.appendChild(seg.hold.busy ? busyChip(seg.hold, partial) : holdChip(seg.hold, partial));
         } else {
           row.appendChild(freeChip(day.date, slot, seg));
         }
       }
-      section.appendChild(row);
+      if (row.childElementCount > 0) section.appendChild(row);
     }
     // Holds that no longer fall inside any current free slot (e.g. the
     // calendar changed after the hold was placed). Holds with details only.
@@ -611,13 +743,16 @@ function renderDeclined(container) {
   container.appendChild(section);
 }
 
-// Free part of a slot. Agents can click it to open the hold form.
+// Free part of a slot. Agents can click it to open the hold form, unless
+// the time has already passed (greyed out, not clickable).
 function freeChip(date, slot, seg) {
   const text = `${seg.start}–${seg.end}`;
-  if (view !== "agent") {
+  const past = earliestHoldStart(date) >= toMinutes(seg.end);
+  if (view !== "agent" || past) {
     const chip = document.createElement("span");
-    chip.className = "avail-slot";
+    chip.className = "avail-slot" + (past ? " is-past" : "");
     chip.textContent = text;
+    if (past && view === "agent") chip.title = "過ぎた時間は仮押さえできません";
     return chip;
   }
   const btn = document.createElement("button");
@@ -631,10 +766,11 @@ function freeChip(date, slot, seg) {
 
 // Another agent's hold: time only. Not clickable; no company, memo, agent
 // or expiry (the data never reaches the client).
-function busyChip(block) {
+function busyChip(block, partial = false) {
   const chip = document.createElement("span");
   chip.className = "busy-chip";
   chip.textContent = `予定あり ${block.start}–${block.end}`;
+  if (partial) chip.append(" ", partialLabel());
   return chip;
 }
 
@@ -642,14 +778,14 @@ function busyChip(block) {
 // declined: grey, with the reason (read-only).
 // Seeker actions: held -> 確定する / お断りする; confirmed -> 解除.
 // Agent actions: own held -> 取消 (confirmed and declined: none).
-function holdChip(hold) {
+function holdChip(hold, partial = false) {
   const status = hold.status || "held";
   const chip = document.createElement("span");
   chip.className = "hold-chip" + (status === "held" ? "" : ` is-${status}`);
   chip.dataset.holdId = hold.id;
   chip.dataset.status = status;
   // Split into spans for layout only; the chip's textContent reads e.g.
-  // "仮押さえ中 HH:MM–HH:MM 企業（期限 M/D HH:MM）[ エージェント][ メモ：…][buttons]".
+  // "仮押さえ中 HH:MM–HH:MM [一部が空き時間外 ]企業（期限 M/D HH:MM）[ エージェント][ メモ：…][buttons]".
   const part = (className, text) => {
     const span = document.createElement("span");
     span.className = className;
@@ -660,7 +796,9 @@ function holdChip(hold) {
   const time = status === "declined"
     ? `${formatDayHeading(hold.date)} ${hold.start}–${hold.end}`
     : `${hold.start}–${hold.end}`;
-  chip.append(part("hold-badge", badge), " ", part("hold-time", time), " ", part("hold-company", hold.company));
+  chip.append(part("hold-badge", badge), " ", part("hold-time", time), " ");
+  if (partial) chip.append(partialLabel(), " ");
+  chip.append(part("hold-company", hold.company));
   if (status === "held") chip.append(part("hold-expiry", `（期限 ${formatJstShort(hold.expires_at)}）`));
   else if (status === "confirmed") chip.append(part("hold-expiry", `（確定 ${formatJstShort(hold.responded_at)}）`));
   if (view === "seeker") chip.append(" ", part("hold-agent", agentLabel(hold.agent_id)));
@@ -679,13 +817,15 @@ function holdChip(hold) {
     btn.addEventListener("click", onClick);
     buttons.push(btn);
   };
+  // Requests on one hold run one at a time (see guarded).
+  const send = (action) => () => guarded(`hold:${hold.id}`, buttons, action);
   if (view === "seeker" && status === "held") {
-    button("確定する", " btn-confirm", () => confirmHold(hold));
+    button("確定する", " btn-confirm", send(() => confirmHold(hold)));
     button("お断りする", "", () => openDeclineForm(hold));
   } else if (view === "seeker" && status === "confirmed") {
-    button("解除", "", () => deleteHold(hold, "解除"));
+    button("解除", "", send(() => deleteHold(hold, "解除")));
   } else if (view === "agent" && status === "held" && hold.agent_id === currentUser?.id) {
-    button("取消", "", () => deleteHold(hold, "取消"));
+    button("取消", "", send(() => deleteHold(hold, "取消")));
   }
   if (buttons.length > 0) {
     const actions = document.createElement("span");
@@ -743,29 +883,41 @@ async function confirmHold(hold) {
 }
 
 function openDeclineForm(hold) {
+  if ($("decline-form-section").open) return;
   declineFormHold = hold;
   $("decline-form").reset();
   $("decline-form-error").textContent = "";
   $("decline-form-hold").textContent = holdSummary(hold);
-  $("decline-form-section").classList.remove("hidden");
+  $("decline-form-section").showModal();
   $("decline-reason").focus();
 }
 
+// The forms are modal dialogs. 閉じる, Esc and route changes all close the
+// dialog; its close event (below) clears the form's state.
 function closeDeclineForm() {
-  declineFormHold = null;
-  $("decline-form-section").classList.add("hidden");
-  $("decline-form-error").textContent = "";
+  $("decline-form-section").close();
 }
 
 function openHoldForm(date, slot, seg) {
+  if ($("hold-form-section").open) return;
+  // The page may have stayed open while this free time passed (tab switches
+  // no longer redraw it). Redraw instead of opening a form with no valid start.
+  const earliest = earliestHoldStart(date);
+  if (earliest >= toMinutes(seg.end)) {
+    renderAvailability();
+    $("availability-message").textContent = "この空き時間はもう過ぎています。表示を更新しました。";
+    return;
+  }
   holdFormSlot = { date, start: slot.start, end: slot.end };
   $("hold-form").reset();
   $("hold-form-error").textContent = "";
   $("hold-form-slot").textContent = `${formatDayHeading(date)} 空き ${slot.start}–${slot.end}`;
+  // Today the default start is the next 5-minute mark after now.
+  const start = fromMinutes(Math.max(toMinutes(seg.start), earliest));
   $("hold-date").value = date;
-  $("hold-start").value = seg.start;
-  $("hold-end").value = defaultHoldEnd(seg.start, seg.end);
-  $("hold-form-section").classList.remove("hidden");
+  $("hold-start").value = start;
+  $("hold-end").value = defaultHoldEnd(start, seg.end);
+  $("hold-form-section").showModal();
   $("hold-company").focus();
 }
 
@@ -778,9 +930,7 @@ function defaultHoldEnd(start, limit) {
 }
 
 function closeHoldForm() {
-  holdFormSlot = null;
-  $("hold-form-section").classList.add("hidden");
-  $("hold-form-error").textContent = "";
+  $("hold-form-section").close();
 }
 
 // Client-side checks; the database enforces range, company and overlap again.
@@ -791,6 +941,7 @@ function validateHold(slot, start, end, company) {
   const e = toMinutes(end);
   if (Number.isNaN(s) || Number.isNaN(e)) return "開始・終了時刻を入力してください。";
   if (e <= s) return "終了時刻は開始時刻より後にしてください。";
+  if (startsInPast(slot.date, s)) return "過ぎた時刻には仮押さえできません。開始時刻を現在より後にしてください。";
   if (s < toMinutes(slot.start) || e > toMinutes(slot.end)) {
     return `空き時間（${slot.start}–${slot.end}）の範囲内で指定してください。`;
   }
@@ -825,6 +976,31 @@ function formatGeneratedAt(value) {
     }).formatToParts(date).map((p) => [p.type, p.value]),
   );
   return `${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+// Minutes since 00:00 JST, now.
+function nowMinutesJst() {
+  const p = jstParts(new Date());
+  return Number(p.hour) * 60 + Number(p.minute);
+}
+
+// Holds may not start in the past: not on an earlier day, and today not at
+// or before the current minute. Checked here only for now; the database
+// check is planned as the first migration once migrations are applied by
+// CI (Step 3).
+function startsInPast(date, startMinutes) {
+  const today = todayJst();
+  return date < today || (date === today && startMinutes <= nowMinutesJst());
+}
+
+// Earliest start offered on a date, in minutes: none on past days, the next
+// 5-minute mark after now today (the time inputs step by 5 minutes), any
+// time on later days.
+function earliestHoldStart(date) {
+  const today = todayJst();
+  if (date < today) return Infinity;
+  if (date > today) return 0;
+  return Math.floor(nowMinutesJst() / 5) * 5 + 5;
 }
 
 // Today's date in JST as "YYYY-MM-DD".
@@ -1038,8 +1214,12 @@ function resetForm() {
 
 // ------------------------------------------------------------------ events
 
-$("login-form").addEventListener("submit", async (e) => {
+$("login-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  guarded("login", [submitButton(e.target)], sendLoginLink, SENDING);
+});
+
+async function sendLoginLink() {
   const email = $("login-email").value;
   const { error } = await supabaseClient.auth.signInWithOtp({
     email,
@@ -1051,7 +1231,7 @@ $("login-form").addEventListener("submit", async (e) => {
   $("login-message").textContent = error
     ? "ログインリンクを送信できませんでした。時間をおいてもう一度お試しください。"
     : "ログインリンクを送信しました。メールを確認してください。";
-});
+}
 
 $("logout-button").addEventListener("click", async () => {
   await supabaseClient.auth.signOut();
@@ -1061,6 +1241,27 @@ $("logout-button").addEventListener("click", async () => {
   history.replaceState(null, "", window.location.pathname + window.location.search);
   await refreshSession();
 });
+
+$("docs-button").addEventListener("click", openDocs);
+$("seeker-docs-button").addEventListener("click", openDocs);
+$("docs-close").addEventListener("click", closeDocs);
+$("docs-dialog").addEventListener("close", () => {
+  docsRequest++;
+  $("docs-list").innerHTML = "";
+  $("docs-message").textContent = "";
+});
+
+// The app bar has two rows and grows when its text or buttons wrap on a
+// narrow screen. The tabs stick just below it, so keep --appbar-h equal to
+// the bar's real height. Without ResizeObserver the CSS default stays.
+if (typeof ResizeObserver === "function") {
+  const appbar = document.querySelector(".appbar");
+  new ResizeObserver(() => {
+    if (appbar.offsetHeight > 0) {
+      document.documentElement.style.setProperty("--appbar-h", `${appbar.offsetHeight}px`);
+    }
+  }).observe(appbar);
+}
 
 $("view-switch").addEventListener("click", () => {
   location.hash = view === "agent" ? "#/me/availability" : "#/";
@@ -1074,7 +1275,7 @@ for (const btn of document.querySelectorAll("#tab-nav [data-tab]")) {
 
 $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  submitNameForm();
+  guarded("join", [submitButton(e.target), $("join-cancel")], submitNameForm, SENDING);
 });
 $("join-cancel").addEventListener("click", () => route());
 $("my-name-edit").addEventListener("click", () => {
@@ -1098,13 +1299,34 @@ $("record-next-at").addEventListener("input", () => $("record-next-at-hint").cla
 
 $("hold-cancel").addEventListener("click", closeHoldForm);
 $("decline-cancel").addEventListener("click", closeDeclineForm);
+$("hold-form-section").addEventListener("close", () => {
+  holdFormSlot = null;
+  $("hold-form-error").textContent = "";
+});
+// While a form is being sent, 閉じる is disabled and Esc does nothing, so the
+// send cannot finish into (and close) a form opened in the meantime.
+$("hold-form-section").addEventListener("cancel", (e) => {
+  if (runningActions.has("hold-form")) e.preventDefault();
+});
+$("decline-form-section").addEventListener("cancel", (e) => {
+  if (declineFormHold && runningActions.has(`hold:${declineFormHold.id}`)) e.preventDefault();
+});
+$("decline-form-section").addEventListener("close", () => {
+  declineFormHold = null;
+  $("decline-form-error").textContent = "";
+});
 
 // The reason is optional; the database trims it, collapses control
 // characters and limits it to 200 characters.
-$("decline-form").addEventListener("submit", async (e) => {
+$("decline-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const hold = declineFormHold;
   if (!hold) return;
+  // Same key as the hold's own buttons: 確定する cannot run meanwhile.
+  guarded(`hold:${hold.id}`, [submitButton(e.target), $("decline-cancel")], () => submitDecline(hold), SENDING);
+});
+
+async function submitDecline(hold) {
   const reason = $("decline-reason").value.replace(/\s+/g, " ").trim();
   if (reason.length > 200) {
     $("decline-form-error").textContent = "理由は200字以内で入力してください。";
@@ -1115,20 +1337,26 @@ $("decline-form").addEventListener("submit", async (e) => {
     return;
   }
   const ok = await respondToHold(hold, "declined", reason || null);
-  closeDeclineForm();
+  // Reload first: the open form keeps the page behind it blocked until the
+  // list no longer offers this hold.
   await loadAvailability();
+  closeDeclineForm();
   $("availability-message").textContent = ok
     ? "仮押さえをお断りしました。エージェントにメールでお知らせします。"
     : RESPOND_FAILED;
-});
+}
 
 $("hold-start").addEventListener("change", () => {
   if (!holdFormSlot) return;
   $("hold-end").value = defaultHoldEnd($("hold-start").value, holdFormSlot.end);
 });
 
-$("hold-form").addEventListener("submit", async (e) => {
+$("hold-form").addEventListener("submit", (e) => {
   e.preventDefault();
+  guarded("hold-form", [submitButton(e.target), $("hold-cancel")], submitHoldForm, SENDING);
+});
+
+async function submitHoldForm() {
   const slot = holdFormSlot;
   if (!slot) return;
   const start = $("hold-start").value.slice(0, 5);
@@ -1167,14 +1395,18 @@ $("hold-form").addEventListener("submit", async (e) => {
     await loadAvailability();
     return;
   }
-  closeHoldForm();
   await loadAvailability();
+  closeHoldForm();
   $("availability-message").textContent =
     `仮押さえしました（期限 ${formatJstShort(data.expires_at)}）。`;
+}
+
+$("record-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  guarded("record-form", [submitButton(e.target), $("form-cancel")], submitRecordForm, SENDING);
 });
 
-$("record-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
+async function submitRecordForm() {
   if (view !== "agent" || !currentSeeker) {
     $("record-form-message").textContent = "求職者を選び直してください。";
     location.hash = "#/";
@@ -1215,11 +1447,18 @@ $("record-form").addEventListener("submit", async (e) => {
   if (ok) resetForm();
   await loadRecords();
   $("record-form-message").textContent = message;
-});
+}
 
 window.addEventListener("hashchange", () => {
   if (currentUser) route();
 });
 
-supabaseClient.auth.onAuthStateChange(() => refreshSession());
+// Re-render only when the signed-in user changes. supabase-js also reports
+// SIGNED_IN each time the browser tab becomes visible again, and
+// TOKEN_REFRESHED about once an hour, for the same user; re-rendering then
+// closed an open hold / decline form and lost what was typed in it.
+supabaseClient.auth.onAuthStateChange((event, session) => {
+  if ((session?.user?.id ?? null) === (currentUser?.id ?? null)) return;
+  refreshSession();
+});
 refreshSession();

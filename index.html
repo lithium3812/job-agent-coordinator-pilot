@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>空き時間共有（パイロット）</title>
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
   <!-- App bar (signed-in screens only; hidden by CSS while the login card
@@ -13,14 +13,24 @@
     <div class="appbar-inner">
       <div class="appbar-title">空き時間共有（パイロット）</div>
       <!-- Signed-in header: who is signed in, as what. The view switch is
-           shown only to a user who is both a seeker and an agent. -->
+           shown only to a user who is both a seeker and an agent. The
+           履歴書類 button here is the seeker's own (seeker screen only);
+           an agent finds it next to the seeker's name instead.
+           Layout: the title and ログアウト share the first row; who is
+           signed in, 履歴書類 and the view switch sit on the second row, and
+           the buttons move below the text when the screen is narrow. -->
       <section id="session-section" class="hidden session">
-        <span class="session-who">
-          <span id="current-role" class="session-role"></span>
-          <span id="current-user" class="session-user"></span>
-        </span>
-        <button id="view-switch" type="button" class="hidden btn-link"></button>
-        <button id="logout-button" type="button" class="btn-link">ログアウト</button>
+        <button id="logout-button" type="button" class="btn-link session-logout">ログアウト</button>
+        <div class="session-bar">
+          <span class="session-who">
+            <span id="current-role" class="session-role"></span>
+            <span id="current-user" class="session-user"></span>
+          </span>
+          <span class="session-actions">
+            <button id="docs-button" type="button" class="hidden btn btn-secondary btn-docs" aria-haspopup="dialog">履歴書類</button>
+            <button id="view-switch" type="button" class="hidden btn-link"></button>
+          </span>
+        </div>
       </section>
     </div>
   </header>
@@ -80,10 +90,15 @@
       </p>
     </section>
 
-    <!-- Detail header: seeker name; back link for agents only. -->
+    <!-- Detail header: seeker name; back link for agents only. The
+         履歴書類 button sits next to the name, so it reads as this
+         seeker's documents, not the agent's. -->
     <div id="detail-head" class="hidden detail-head">
       <a id="back-link" class="back-link" href="#/">← 求職者一覧</a>
-      <h1 id="detail-title" class="detail-title"></h1>
+      <div class="detail-title-row">
+        <h1 id="detail-title" class="detail-title"></h1>
+        <button id="seeker-docs-button" type="button" class="hidden btn btn-secondary btn-docs" aria-haspopup="dialog">履歴書類</button>
+      </div>
     </div>
 
     <!-- Tabs. Switching changes the URL hash only; no reload. -->
@@ -108,10 +123,11 @@
       <div id="availability-days" class="day-list"></div>
 
       <!-- Tentative hold (仮押さえ) form: agents only, opened from a free slot.
-           The date is fixed to the slot's day. Bottom sheet on phones,
-           dialog on wider screens. -->
-      <section id="hold-form-section" class="hidden sheet">
-        <h3>仮押さえ（<span id="hold-form-slot"></span>）</h3>
+           The date is fixed to the slot's day. A modal <dialog> (showModal):
+           the page behind it is inert, Esc closes it and focus stays inside.
+           Bottom sheet on phones, centred on wider screens. -->
+      <dialog id="hold-form-section" class="sheet" aria-labelledby="hold-form-title">
+        <h3 id="hold-form-title">仮押さえ（<span id="hold-form-slot"></span>）</h3>
         <form id="hold-form" class="stack" novalidate>
           <div class="field">
             <label for="hold-date">日付</label>
@@ -142,12 +158,12 @@
             <button type="button" id="hold-cancel" class="btn btn-secondary">閉じる</button>
           </div>
         </form>
-      </section>
+      </dialog>
 
       <!-- Decline form: seekers only, opened from お断りする on a held hold.
-           Same sheet pattern as the hold form. The reason is optional. -->
-      <section id="decline-form-section" class="hidden sheet">
-        <h3>仮押さえをお断りする</h3>
+           Same modal sheet as the hold form. The reason is optional. -->
+      <dialog id="decline-form-section" class="sheet" aria-labelledby="decline-form-title">
+        <h3 id="decline-form-title">仮押さえをお断りする</h3>
         <p id="decline-form-hold" class="decline-summary"></p>
         <form id="decline-form" class="stack" novalidate>
           <div class="field">
@@ -161,7 +177,7 @@
             <button type="button" id="decline-cancel" class="btn btn-secondary">閉じる</button>
           </div>
         </form>
-      </section>
+      </dialog>
     </section>
 
     <!-- Board: the table is kept for its semantics; CSS draws each row as
@@ -234,10 +250,25 @@
         <p id="record-form-message" class="notice" role="status"></p>
       </div>
     </section>
+
+    <!-- Documents (履歴書類): the seeker's resume and CV, opened from the
+         履歴書類 button (app bar on the seeker's own screen, next to the
+         seeker's name on an agent's screen). The PDFs sit next to the
+         seeker's availability.json (pilot: one seeker; per-seeker document
+         management is left to the product version). Same modal sheet as the
+         hold form. -->
+    <dialog id="docs-dialog" class="sheet" aria-labelledby="docs-title">
+      <h3 id="docs-title">履歴書類</h3>
+      <p id="docs-message" class="notice" role="status"></p>
+      <div id="docs-list" class="docs-list"></div>
+      <div class="actions">
+        <button type="button" id="docs-close" class="btn btn-secondary">閉じる</button>
+      </div>
+    </dialog>
   </main>
 
   <script src="supabase.js?v=1"></script>
   <script src="config.js?v=2"></script>
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>
