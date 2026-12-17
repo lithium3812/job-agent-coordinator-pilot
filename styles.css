@@ -557,6 +557,35 @@ body:has(#login-section:not(.hidden)) .appbar {
   margin-top: var(--s5);
 }
 
+/* Agent preview bar (development aid, pilot only) */
+.preview-bar {
+  margin-bottom: var(--s4);
+  border: 2px dashed var(--accent);
+  background: var(--accent-tint);
+}
+
+.preview-bar-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}
+
+.preview-title {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.preview-bar .field {
+  margin-bottom: var(--s2);
+}
+
+.preview-bar .notice {
+  margin: 0 0 var(--s2);
+}
+
 /* Agent: seeker detail header */
 .detail-head {
   margin-bottom: var(--s2);
